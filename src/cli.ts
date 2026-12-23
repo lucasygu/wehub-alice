@@ -527,7 +527,7 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
     if (sub === 'wait') {
-      const timeoutSeconds = Number(flagStr(flags, 'timeout') ?? 45);
+      const timeoutSeconds = Number(flagStr(flags, 'timeout') ?? 90);
       const settleMs = Number(flagStr(flags, 'settle') ?? 4) * 1000;
       const sinceIso = flagStr(flags, 'since');
       const res = await rt.bobBridge.waitForReply({ sinceIso, timeoutSeconds, settleMs });
@@ -1055,7 +1055,7 @@ export async function runCli(argv: string[]): Promise<void> {
       const beforeSendIso = new Date().toISOString();
       const res = await rt.bobBridge.executeApproved(approved.id);
       if (flagBool(flags, 'wait')) {
-        const timeoutSeconds = Number(flagStr(flags, 'timeout') ?? 45);
+        const timeoutSeconds = Number(flagStr(flags, 'timeout') ?? 90);
         const reply = await rt.bobBridge.waitForReply({ sinceIso: beforeSendIso, timeoutSeconds });
         printOutput({ ok: true, ...res, reply }, asJson, () => {
           console.log(`Approved & sent ${res.approval.id} to Bob via ${res.record.rail}.`);

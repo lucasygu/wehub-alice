@@ -56,23 +56,23 @@ const PITCH_FALSE_POSITIVE_PATTERNS = [
   /ping you (?:before|the moment)/i,
   /还没有.*匹配/,
   /no verified (?:supply|match)/i,
+  /don['’]?t have any verified (?:counterparties|supply|matches)/i,
+  /no (?:verified )?counterparties or open matches/i,
 ];
 
 const PITCH_SIGNALS = [
-  /double[\s-]?opt[\s-]?in/i,
   /would you like (?:me )?to (?:introduce|connect)/i,
   /interested in (?:an? )?intro/i,
   /i found a (?:verified )?potential match/i,
   /spotted a (?:strong )?potential fit/i,
   /reply\s+yes\b/i,
   /reply\s+desk\b/i,
-  /managed\s+desk/i,
+  /managed\s+desk\b.*(?:1%|close)/i,
   /both sides (?:opt in|accept)/i,
   /帮(?:你|您)匹配到(?:了|一个|一位)/,
   /已经匹配到/,
   /要不要.*(?:引荐|介绍)/,
   /是否愿意.*(?:引荐|介绍)/,
-  /双向同意/,
 ];
 
 export function detectBobPitch(text: string): boolean {
@@ -111,7 +111,7 @@ export function coalesceBobTurns(
       prev.endedAt = r.timestamp;
       prev.bubbleCount += 1;
       prev.text = `${prev.text}\n\n${r.text}`.trim();
-      prev.pitchDetected = prev.pitchDetected || Boolean(r.pitchDetected);
+      prev.pitchDetected = prev.direction === 'inbound' && detectBobPitch(prev.text);
       prev.externalIds.push(r.externalId);
     } else {
       turns.push({
@@ -122,7 +122,7 @@ export function coalesceBobTurns(
         endedAt: r.timestamp,
         bubbleCount: 1,
         text: r.text.trim(),
-        pitchDetected: Boolean(r.pitchDetected),
+        pitchDetected: r.direction === 'inbound' && detectBobPitch(r.text),
         externalIds: [r.externalId],
       });
     }
@@ -349,7 +349,7 @@ export class BobBridge {
    * Reads visible replies from Bob (macOS Messages DB + Email rail when configured)
    * into ledger/bob-threads.jsonl, avoiding outbound duplicates and flagging double-opt-in pitches.
    */
-  async syncReplies(limit = 30): Promise<BobSyncResult> {
+  async syncReplies(limit = 30, opts: { includeEmail?: boolean } = {}): Promise<BobSyncResult> {
     const existing = this.ledgers.bobThreads.readAll();
     const seenExternalIds = new Set(existing.map((r) => r.externalId));
     const localOutboundSends = existing.filter(
@@ -400,8 +400,10 @@ export class BobBridge {
       if (pitchDetected) pitchesDetected.push(rec);
     }
 
-    // Also poll email rail for replies from bob@push.computer when email connector is available
-    if (this.email && this.policy.bob.email) {
+    // Poll email rail only when email is the active Bob rail (or explicitly requested) to avoid slow inbox polls during iMessage waits
+    const shouldPollEmail =
+      opts.includeEmail ?? this.policy.bob.defaultRail === 'email';
+    if (shouldPollEmail && this.email && this.policy.bob.email) {
       const emailReplies = await this.email.listRecentInboxReplies().catch(() => []);
       const bobEmailLower = this.policy.bob.email.trim().toLowerCase();
       for (const reply of emailReplies) {
@@ -452,7 +454,7 @@ export class BobBridge {
   }> {
     const startMs = Date.now();
     const sinceMs = opts.sinceIso ? new Date(opts.sinceIso).getTime() : startMs - 2_000;
-    const timeoutMs = Math.max(1_000, (opts.timeoutSeconds ?? 45) * 1000);
+    const timeoutMs = Math.max(1_000, (opts.timeoutSeconds ?? 90) * 1000);
     const pollMs = Math.max(250, opts.pollIntervalMs ?? 2_000);
     const settleMs = Math.max(0, opts.settleMs ?? 4_000);
 
