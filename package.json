@@ -1,0 +1,47 @@
+{
+  "name": "@wehub/alice",
+  "version": "0.1.0",
+  "description": "Alice — Open-source, harness-agnostic local assistant & outreach toolkit with zero backend coupling to Bob",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lucasygu/wehub-alice.git"
+  },
+  "type": "module",
+  "bin": {
+    "alice": "./bin/alice.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "bin/",
+    "dist/",
+    "SKILL.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "alice": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "nodemailer": "^6.10.0",
+    "ws": "^8.23.4",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/nodemailer": "^6.4.17",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}
