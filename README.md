@@ -28,8 +28,15 @@ pnpm build
 # Link global `alice` CLI onto your PATH
 ln -sf "$(pwd)/bin/alice.js" ~/.local/bin/alice
 
-# 1. Initialize ~/.alice/workspace (public/, private/, ledger/, policy.yaml)
-alice init
+# 1. Guided self-contained setup (workspace, profile, email/calendar auth — zero external CLIs needed)
+alice setup
+
+# Or authenticate individual providers directly (all tokens stored in ~/.alice/secrets.json mode 0600 & auto-refreshed):
+alice auth google --credentials /path/to/client_secret.json --enable-calendar   # Gmail + Google Calendar PKCE OAuth
+alice auth smtp --preset gmail --user you@gmail.com --stdin                     # Gmail App Password / Outlook / Lark / Fastmail
+alice auth calcom --stdin                                                       # Auto-discovers Cal.com username & event types
+alice auth lark --app-id cli_xxx --stdin                                        # Auto-refreshes Lark tenant/user tokens
+alice auth status
 
 # 2. Install SKILL.md into Claude Code / Codex / Cursor / Antigravity / Agents
 alice install-skill --target all

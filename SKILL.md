@@ -26,9 +26,14 @@ Alice runs **100% on the user's own computer** with **zero hidden backend calls*
 
 ## Common Workflows
 
-### 1. First-Time Setup
+### 1. First-Time Self-Contained Setup & Auth (Zero External CLIs Required)
 ```bash
-alice init --json
+alice setup                                 # Guided interactive onboarding wizard
+alice auth status --json                    # Check locally managed tokens (redacted)
+alice auth google --credentials <json> --enable-calendar   # Built-in Google PKCE OAuth + auto-refresh
+alice auth smtp --preset gmail --user you@example.com --stdin
+alice auth calcom --stdin                   # Auto-discovers Cal.com booking URL & eventTypeId
+alice auth lark --app-id <id> --stdin       # Self-contained Lark app & user token auto-refresh
 alice doctor --json
 ```
 

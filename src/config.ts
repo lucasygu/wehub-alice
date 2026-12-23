@@ -182,16 +182,32 @@ export type AlicePolicy = z.infer<typeof alicePolicySchema>;
 
 export const aliceSecretsSchema = z
   .object({
+    // Unified self-contained Google OAuth (powers both Gmail & Google Calendar with auto-refresh)
+    googleClientId: z.string().optional(),
+    googleClientSecret: z.string().optional(),
+    googleRefreshToken: z.string().optional(),
+    googleAccessToken: z.string().optional(),
+    googleAccessTokenExpiresAt: z.number().optional(),
+    googleEmail: z.string().optional(),
+    googleScopes: z.array(z.string()).optional(),
+    // Backward-compatible Google aliases
     gmailAccessToken: z.string().optional(),
     gmailRefreshToken: z.string().optional(),
     gmailClientId: z.string().optional(),
     gmailClientSecret: z.string().optional(),
+    googleCalendarAccessToken: z.string().optional(),
+    // Lark self-contained App & User OAuth
+    larkAppId: z.string().optional(),
     larkAppSecret: z.string().optional(),
     larkWebhookUrl: z.string().optional(),
     larkUserAccessToken: z.string().optional(),
+    larkUserRefreshToken: z.string().optional(),
+    larkUserTokenExpiresAt: z.number().optional(),
+    larkTenantAccessToken: z.string().optional(),
+    larkTenantTokenExpiresAt: z.number().optional(),
+    // SMTP / Cal.com / Gateways
     smtpUser: z.string().optional(),
     smtpPass: z.string().optional(),
-    googleCalendarAccessToken: z.string().optional(),
     calcomApiKey: z.string().optional(),
     slackBotToken: z.string().optional(),
     slackAppToken: z.string().optional(),
@@ -256,14 +272,20 @@ export function loadSecrets(paths: AlicePaths): AliceSecrets {
     }
   }
   // Allow optional ALICE_* environment variable overrides without persisting them
-  const envMap: Record<keyof AliceSecrets, string> = {
+  const envMap: Partial<Record<keyof AliceSecrets, string>> = {
+    googleClientId: 'ALICE_GOOGLE_CLIENT_ID',
+    googleClientSecret: 'ALICE_GOOGLE_CLIENT_SECRET',
+    googleRefreshToken: 'ALICE_GOOGLE_REFRESH_TOKEN',
+    googleAccessToken: 'ALICE_GOOGLE_ACCESS_TOKEN',
     gmailAccessToken: 'ALICE_GMAIL_ACCESS_TOKEN',
     gmailRefreshToken: 'ALICE_GMAIL_REFRESH_TOKEN',
     gmailClientId: 'ALICE_GMAIL_CLIENT_ID',
     gmailClientSecret: 'ALICE_GMAIL_CLIENT_SECRET',
+    larkAppId: 'ALICE_LARK_APP_ID',
     larkAppSecret: 'ALICE_LARK_APP_SECRET',
     larkWebhookUrl: 'ALICE_LARK_WEBHOOK_URL',
     larkUserAccessToken: 'ALICE_LARK_USER_ACCESS_TOKEN',
+    larkUserRefreshToken: 'ALICE_LARK_USER_REFRESH_TOKEN',
     smtpUser: 'ALICE_SMTP_USER',
     smtpPass: 'ALICE_SMTP_PASS',
     googleCalendarAccessToken: 'ALICE_GCAL_ACCESS_TOKEN',
@@ -275,6 +297,7 @@ export function loadSecrets(paths: AlicePaths): AliceSecrets {
     linkedinBridgeToken: 'ALICE_LINKEDIN_BRIDGE_TOKEN',
   };
   for (const [k, envKey] of Object.entries(envMap)) {
+    if (!envKey) continue;
     const val = process.env[envKey];
     if (val && val.trim()) {
       fromFile[k] = val.trim();

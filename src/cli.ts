@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runGoogleOAuthLogin } from './auth/google.js';
+import { authCalcom, authLark, authSmtp, getAuthStatus } from './auth/providers.js';
+import { runAliceSetup } from './auth/setup.js';
 import { resolveAlicePaths, saveSecrets, type AliceSecrets } from './config.js';
 import type { LinkedInActionType } from './connectors/linkedin.js';
 import { materializeById, type TargetRecord } from './core/ledger.js';
@@ -84,6 +87,12 @@ Global options:
 
 Commands:
   init [--force]                                        Initialize two-zone workspace (public/ vs private/)
+  setup [--non-interactive --name ... --email ...]      Self-contained onboarding wizard (profile + auth + rails)
+  auth status                                           Show redacted status of all locally managed tokens
+  auth google [--credentials <json>] [--enable-calendar] Self-contained Google OAuth (Gmail + Calendar auto-refresh)
+  auth smtp [--preset gmail|outlook|lark] --user ... --pass ...
+  auth calcom --api-key <key>|--stdin [--event-type-id <id>]
+  auth lark --app-id <id> --app-secret <sec>|--stdin [--domain lark|feishu]
   doctor [connector] [--self-test]                      Verify connector readiness with concrete evidence
   bob context                                           Dump outward-safe public/ context bundle (private/ excluded)
   bob draft --text "..." [--rail imessage|email]        Draft a Disclosure-Gated message to Bob
@@ -131,6 +140,131 @@ export async function runCli(argv: string[]): Promise<void> {
       if (res.skipped.length) console.log(`Kept existing (${res.skipped.length})`);
     });
     return;
+  }
+
+  if (cmd === 'setup') {
+    const paths = resolveAlicePaths(workspaceDir);
+    const nonInteractive = flagBool(flags, 'non-interactive');
+    const railFlag = flagStr(flags, 'bob-rail');
+    const res = await runAliceSetup({
+      paths,
+      nonInteractive,
+      displayName: flagStr(flags, 'name'),
+      role: flagStr(flags, 'role'),
+      company: flagStr(flags, 'company'),
+      email: flagStr(flags, 'email'),
+      timezone: flagStr(flags, 'timezone'),
+      bobRail: railFlag === 'email' ? 'email' : railFlag === 'imessage' ? 'imessage' : undefined,
+      enableLinkedin: flags['enable-linkedin'] !== undefined ? flagBool(flags, 'enable-linkedin') : undefined,
+      wechatDbDir: flagStr(flags, 'wechat-db-dir'),
+    });
+    if (asJson) {
+      console.log(JSON.stringify({ ok: true, ...res }, null, 2));
+    }
+    return;
+  }
+
+  if (cmd === 'auth') {
+    const paths = resolveAlicePaths(workspaceDir);
+    initWorkspace(paths);
+
+    if (!sub || sub === 'status') {
+      const status = getAuthStatus(paths);
+      printOutput({ ok: true, ...status }, asJson);
+      return;
+    }
+
+    if (sub === 'google') {
+      const res = await runGoogleOAuthLogin({
+        paths,
+        credentialsFile: flagStr(flags, 'credentials'),
+        clientId: flagStr(flags, 'client-id'),
+        clientSecret: flagStr(flags, 'client-secret'),
+        enableGmail: !flagBool(flags, 'no-gmail'),
+        enableCalendar: flagBool(flags, 'enable-calendar'),
+        openBrowser: !flagBool(flags, 'no-open'),
+        onAuthUrl: (url) => {
+          if (!asJson) {
+            console.log(`Open this URL to sign in with Google:\n${url}\n`);
+          }
+        },
+      });
+      printOutput({ ok: true, provider: 'google', ...res }, asJson, () => {
+        console.log(
+          `Connected Google (${res.email ?? 'account'}) — refresh token saved: ${res.hasRefreshToken}, Gmail: ${res.enabledGmail}, Calendar: ${res.enabledCalendar}`,
+        );
+      });
+      return;
+    }
+
+    if (sub === 'calcom') {
+      let apiKey = flagStr(flags, 'api-key') ?? positional[2];
+      if (flagBool(flags, 'stdin') || !apiKey) {
+        apiKey = fs.readFileSync(0, 'utf8').trim();
+      }
+      const res = await authCalcom({
+        paths,
+        apiKey,
+        eventTypeId: flagStr(flags, 'event-type-id'),
+      });
+      printOutput({ ok: true, provider: 'calcom', ...res }, asJson, () => {
+        console.log(
+          `Connected Cal.com (${res.username ?? 'ok'}) — bookingUrl: ${res.bookingUrl ?? 'n/a'}, eventTypeId: ${res.eventTypeId ?? 'n/a'}`,
+        );
+      });
+      return;
+    }
+
+    if (sub === 'smtp') {
+      const user = flagStr(flags, 'user') ?? '';
+      let pass = flagStr(flags, 'pass') ?? '';
+      if (flagBool(flags, 'stdin') || !pass) {
+        pass = fs.readFileSync(0, 'utf8').trim();
+      }
+      const portStr = flagStr(flags, 'port');
+      const res = await authSmtp({
+        paths,
+        preset: flagStr(flags, 'preset'),
+        host: flagStr(flags, 'host'),
+        port: portStr ? Number(portStr) : undefined,
+        secure: flags.secure !== undefined ? flagBool(flags, 'secure') : undefined,
+        user,
+        pass,
+        fromEmail: flagStr(flags, 'from-email'),
+        fromName: flagStr(flags, 'from-name'),
+        skipVerify: flagBool(flags, 'skip-verify'),
+      });
+      printOutput({ ok: true, provider: 'smtp', ...res }, asJson, () => {
+        console.log(`Saved SMTP (${res.host}:${res.port} as ${res.user}, verified=${res.verified}).`);
+      });
+      return;
+    }
+
+    if (sub === 'lark') {
+      const appId = flagStr(flags, 'app-id') ?? '';
+      let appSecret = flagStr(flags, 'app-secret') ?? '';
+      if (flagBool(flags, 'stdin') || !appSecret) {
+        appSecret = fs.readFileSync(0, 'utf8').trim();
+      }
+      const domain = flagStr(flags, 'domain') === 'feishu' ? 'feishu' : 'lark';
+      const res = await authLark({
+        paths,
+        appId,
+        appSecret,
+        domain,
+        chatId: flagStr(flags, 'chat-id'),
+        userAccessToken: flagStr(flags, 'user-token'),
+        userRefreshToken: flagStr(flags, 'user-refresh-token'),
+        enableGateway: flagBool(flags, 'enable-gateway'),
+        enableMail: flagBool(flags, 'enable-mail'),
+      });
+      printOutput({ ok: true, provider: 'lark', ...res }, asJson, () => {
+        console.log(`Connected Lark (${res.domain}, appId=${res.appId}, tenantTokenVerified=${res.tenantTokenVerified}).`);
+      });
+      return;
+    }
+
+    throw new Error('Usage: alice auth <status|google|smtp|calcom|lark>');
   }
 
   if (cmd === 'install-skill') {

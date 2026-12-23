@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import type { AlicePolicy, AliceSecrets } from '../config.js';
+import { GoogleTokenProvider } from '../auth/google.js';
+import type { AlicePaths, AlicePolicy, AliceSecrets } from '../config.js';
 import type { AliceLedgers, MeetingRecord } from '../core/ledger.js';
 import {
   makeDoctorResult,
@@ -141,21 +142,31 @@ export function formatSchedulingSnippet(slots: ProposedSlot[], bookingUrl?: stri
  */
 export class CalendarConnector implements VerifiableConnector {
   readonly name = 'calendar';
+  private readonly paths?: AlicePaths;
   private readonly policy: AlicePolicy;
   private readonly secrets: AliceSecrets;
   private readonly ledgers: AliceLedgers;
   private readonly fetchImpl: typeof fetch;
+  private readonly googleTokens: GoogleTokenProvider;
 
   constructor(deps: {
+    paths?: AlicePaths;
     policy: AlicePolicy;
     secrets: AliceSecrets;
     ledgers: AliceLedgers;
     fetchImpl?: typeof fetch;
   }) {
+    this.paths = deps.paths;
     this.policy = deps.policy;
     this.secrets = deps.secrets;
     this.ledgers = deps.ledgers;
     this.fetchImpl = deps.fetchImpl ?? fetch;
+    this.googleTokens = new GoogleTokenProvider({
+      secrets: deps.secrets,
+      paths: deps.paths,
+      purpose: 'calendar',
+      fetchImpl: deps.fetchImpl,
+    });
   }
 
   async doctor(): Promise<ConnectorDoctorResult> {
@@ -171,19 +182,21 @@ export class CalendarConnector implements VerifiableConnector {
     }
 
     if (provider === 'google') {
-      if (!this.secrets.googleCalendarAccessToken) {
+      if (!this.googleTokens.hasCredentials()) {
         return makeDoctorResult(
           this.name,
           'misconfigured',
-          'Google Calendar selected, but googleCalendarAccessToken (ALICE_GCAL_ACCESS_TOKEN) is missing.',
+          'Google Calendar selected, but Google OAuth tokens are missing.',
           { provider },
+          'Run `alice auth google --enable-calendar` to authenticate directly via Alice.',
         );
       }
       try {
+        const token = await this.googleTokens.getAccessToken();
         const calId = encodeURIComponent(this.policy.calendar.calendarId || 'primary');
         const res = await this.fetchImpl(
           `https://www.googleapis.com/calendar/v3/calendars/${calId}`,
-          { headers: { Authorization: `Bearer ${this.secrets.googleCalendarAccessToken}` } },
+          { headers: { Authorization: `Bearer ${token}` } },
         );
         if (!res.ok) {
           return makeDoctorResult(this.name, 'failed', `Google Calendar check failed (${res.status}).`, {
@@ -194,8 +207,8 @@ export class CalendarConnector implements VerifiableConnector {
         return makeDoctorResult(
           this.name,
           'ok',
-          `Connected to Google Calendar "${json.summary ?? calId}".`,
-          { provider, summary: json.summary, timeZone: json.timeZone },
+          `Connected to Google Calendar "${json.summary ?? calId}"${this.googleTokens.hasAutoRefresh() ? ' (auto-refresh)' : ''}.`,
+          { provider, summary: json.summary, timeZone: json.timeZone, autoRefresh: this.googleTokens.hasAutoRefresh() },
         );
       } catch (err) {
         return makeDoctorResult(
@@ -255,12 +268,13 @@ export class CalendarConnector implements VerifiableConnector {
       .filter((m) => m.status === 'confirmed')
       .map((m) => ({ startIso: m.startIso, endIso: m.endIso }));
 
-    if (provider === 'google' && this.secrets.googleCalendarAccessToken) {
+    if (provider === 'google' && this.googleTokens.hasCredentials()) {
       const calId = this.policy.calendar.calendarId || 'primary';
+      const token = await this.googleTokens.getAccessToken();
       const res = await this.fetchImpl('https://www.googleapis.com/calendar/v3/freeBusy', {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${this.secrets.googleCalendarAccessToken}`,
+          Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({

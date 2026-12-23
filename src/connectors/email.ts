@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import nodemailer from 'nodemailer';
+import { GoogleTokenProvider } from '../auth/google.js';
+import { LarkTokenProvider } from '../auth/providers.js';
 import type { AlicePaths, AlicePolicy, AliceSecrets } from '../config.js';
 import { ApprovalQueue, type ApprovalItem } from '../core/approval.js';
 import { runDedupeAndQuotaCheck } from '../core/dedupe-gate.js';
@@ -92,20 +94,46 @@ function buildRfc2822(fromHeader: string, input: SendRawEmailInput): string {
 
 export class GmailRestAdapter implements EmailTransportAdapter {
   readonly provider = 'gmail' as const;
-  private readonly accessToken: string;
+  private readonly getAccessToken: (forceRefresh?: boolean) => Promise<string>;
   private readonly fromHeader: string;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(opts: { accessToken: string; fromHeader: string; fetchImpl?: typeof fetch }) {
-    this.accessToken = opts.accessToken;
+  constructor(opts: {
+    accessToken?: string;
+    tokenProvider?: GoogleTokenProvider;
+    fromHeader: string;
+    fetchImpl?: typeof fetch;
+  }) {
+    if (opts.tokenProvider) {
+      this.getAccessToken = (force) => opts.tokenProvider!.getAccessToken(force);
+    } else if (opts.accessToken) {
+      const tok = opts.accessToken;
+      this.getAccessToken = async () => tok;
+    } else {
+      throw new Error('GmailRestAdapter requires accessToken or tokenProvider.');
+    }
     this.fromHeader = opts.fromHeader;
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }
 
-  async verifyConnection(): Promise<{ ok: boolean; identity?: string; detail: string }> {
-    const res = await this.fetchImpl('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
-      headers: { Authorization: `Bearer ${this.accessToken}` },
+  private async authedFetch(url: string, init: RequestInit = {}): Promise<Response> {
+    let token = await this.getAccessToken(false);
+    let res = await this.fetchImpl(url, {
+      ...init,
+      headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${token}` },
     });
+    if (res.status === 401) {
+      token = await this.getAccessToken(true);
+      res = await this.fetchImpl(url, {
+        ...init,
+        headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${token}` },
+      });
+    }
+    return res;
+  }
+
+  async verifyConnection(): Promise<{ ok: boolean; identity?: string; detail: string }> {
+    const res = await this.authedFetch('https://gmail.googleapis.com/gmail/v1/users/me/profile');
     if (!res.ok) {
       return { ok: false, detail: `Gmail profile check failed (${res.status}).` };
     }
@@ -119,14 +147,11 @@ export class GmailRestAdapter implements EmailTransportAdapter {
 
   async send(input: SendRawEmailInput): Promise<SendRawEmailResult> {
     const raw = encodeBase64Url(buildRfc2822(this.fromHeader, input));
-    const res = await this.fetchImpl(
+    const res = await this.authedFetch(
       'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
       {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ raw }),
       },
     );
@@ -146,18 +171,16 @@ export class GmailRestAdapter implements EmailTransportAdapter {
     const q = sinceIso
       ? `in:inbox after:${Math.floor(new Date(sinceIso).getTime() / 1000)}`
       : 'in:inbox newer_than:7d';
-    const listRes = await this.fetchImpl(
+    const listRes = await this.authedFetch(
       `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=15&q=${encodeURIComponent(q)}`,
-      { headers: { Authorization: `Bearer ${this.accessToken}` } },
     );
     if (!listRes.ok) return [];
     const listJson = (await listRes.json()) as { messages?: Array<{ id: string }> };
     const out: EmailReplySummary[] = [];
 
     for (const ref of (listJson.messages ?? []).slice(0, 10)) {
-      const msgRes = await this.fetchImpl(
+      const msgRes = await this.authedFetch(
         `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
-        { headers: { Authorization: `Bearer ${this.accessToken}` } },
       );
       if (!msgRes.ok) continue;
       const msg = (await msgRes.json()) as {
@@ -298,18 +321,26 @@ export class GwsGmailAdapter implements EmailTransportAdapter {
 
 export class LarkMailAdapter implements EmailTransportAdapter {
   readonly provider = 'lark' as const;
-  private readonly userAccessToken: string;
+  private readonly getUserToken: (forceRefresh?: boolean) => Promise<string>;
   private readonly baseUrl: string;
   private readonly fromEmail: string;
   private readonly fetchImpl: typeof fetch;
 
   constructor(opts: {
-    userAccessToken: string;
+    userAccessToken?: string;
+    tokenProvider?: LarkTokenProvider;
     domain: 'feishu' | 'lark';
     fromEmail: string;
     fetchImpl?: typeof fetch;
   }) {
-    this.userAccessToken = opts.userAccessToken;
+    if (opts.tokenProvider) {
+      this.getUserToken = (force) => opts.tokenProvider!.getUserAccessToken(force);
+    } else if (opts.userAccessToken) {
+      const tok = opts.userAccessToken;
+      this.getUserToken = async () => tok;
+    } else {
+      throw new Error('LarkMailAdapter requires userAccessToken or tokenProvider.');
+    }
     this.baseUrl =
       opts.domain === 'feishu'
         ? 'https://open.feishu.cn/open-apis'
@@ -319,8 +350,9 @@ export class LarkMailAdapter implements EmailTransportAdapter {
   }
 
   async verifyConnection(): Promise<{ ok: boolean; identity?: string; detail: string }> {
+    const token = await this.getUserToken();
     const res = await this.fetchImpl(`${this.baseUrl}/authen/v1/user_info`, {
-      headers: { Authorization: `Bearer ${this.userAccessToken}` },
+      headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) {
       return { ok: false, detail: `Lark Mail user_info check failed (${res.status}).` };
@@ -340,11 +372,12 @@ export class LarkMailAdapter implements EmailTransportAdapter {
   }
 
   async send(input: SendRawEmailInput): Promise<SendRawEmailResult> {
+    const token = await this.getUserToken();
     const raw = encodeBase64Url(buildRfc2822(this.fromEmail || 'me', input));
     const res = await this.fetchImpl(`${this.baseUrl}/mail/v1/user_mailboxes/me/messages/send`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${this.userAccessToken}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ raw }),
@@ -362,9 +395,10 @@ export class LarkMailAdapter implements EmailTransportAdapter {
   }
 
   async listRecentReplies(): Promise<EmailReplySummary[]> {
+    const token = await this.getUserToken();
     const listRes = await this.fetchImpl(
       `${this.baseUrl}/mail/v1/user_mailboxes/me/messages?folder_id=INBOX&page_size=15`,
-      { headers: { Authorization: `Bearer ${this.userAccessToken}` } },
+      { headers: { Authorization: `Bearer ${token}` } },
     );
     if (!listRes.ok) return [];
     const listJson = (await listRes.json()) as { data?: { items?: string[] } };
@@ -373,7 +407,7 @@ export class LarkMailAdapter implements EmailTransportAdapter {
     for (const id of (listJson.data?.items ?? []).slice(0, 10)) {
       const msgRes = await this.fetchImpl(
         `${this.baseUrl}/mail/v1/user_mailboxes/me/messages/${encodeURIComponent(id)}`,
-        { headers: { Authorization: `Bearer ${this.userAccessToken}` } },
+        { headers: { Authorization: `Bearer ${token}` } },
       );
       if (!msgRes.ok) continue;
       const msgJson = (await msgRes.json()) as {
@@ -497,25 +531,40 @@ export class EmailConnector implements VerifiableConnector {
     const fromHeader = p.fromName ? `${p.fromName} <${fromEmail}>` : fromEmail;
 
     if (p.provider === 'gmail') {
-      if (this.secrets.gmailAccessToken) {
+      const googleTokens = new GoogleTokenProvider({
+        secrets: this.secrets,
+        paths: this.paths,
+        purpose: 'gmail',
+        fetchImpl,
+      });
+      if (googleTokens.hasCredentials()) {
         return new GmailRestAdapter({
-          accessToken: this.secrets.gmailAccessToken,
+          tokenProvider: googleTokens,
           fromHeader,
           fetchImpl,
         });
       }
-      // Zero-friction local fallback: use authenticated `gws` CLI (auto-refreshes OAuth!)
+      // Optional power-user fallback only if local `gws` CLI is already installed
       if (!fetchImpl) {
         return new GwsGmailAdapter({ fromHeader: fromHeader || 'me' });
       }
     }
-    if (p.provider === 'lark' && this.secrets.larkUserAccessToken) {
-      return new LarkMailAdapter({
-        userAccessToken: this.secrets.larkUserAccessToken,
+    if (p.provider === 'lark') {
+      const larkTokens = new LarkTokenProvider({
+        secrets: this.secrets,
+        appId: this.policy.gateway.lark.appId || undefined,
         domain: this.policy.gateway.lark.domain,
-        fromEmail,
+        paths: this.paths,
         fetchImpl,
       });
+      if (larkTokens.hasUserCredentials()) {
+        return new LarkMailAdapter({
+          tokenProvider: larkTokens,
+          domain: this.policy.gateway.lark.domain,
+          fromEmail,
+          fetchImpl,
+        });
+      }
     }
     if (p.provider === 'smtp' && p.smtpHost && this.secrets.smtpUser && this.secrets.smtpPass) {
       return new SmtpAdapter({

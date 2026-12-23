@@ -26,6 +26,9 @@ import { TelegramGatewayChannel } from './gateway/telegram.js';
 import { WhatsAppGatewayChannel } from './gateway/whatsapp.js';
 
 export * from './config.js';
+export * from './auth/google.js';
+export * from './auth/providers.js';
+export * from './auth/setup.js';
 export * from './core/workspace.js';
 export * from './core/disclosure-gate.js';
 export * from './core/fact-check.js';
@@ -110,6 +113,7 @@ export function createAliceRuntime(opts: {
   });
 
   const calendar = new CalendarConnector({
+    paths,
     policy,
     secrets,
     ledgers,
