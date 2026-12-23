@@ -48,10 +48,13 @@ alice doctor --json
 
 ### 2. Mode 1 — Talk to Bob on User's Behalf (iMessage / Email)
 ```bash
+alice bob status --json                     # See coalesced recent turns, open Bob questions & pending pitches
 alice bob draft --text "We have 50MW gas power capacity in North America for 2028 delivery; looking for verified DC developers (anonymized pitch first, double opt-in)." --json
-alice approve <ap_id> --json                # Only after user confirms!
+alice approve <ap_id> --wait --json         # Only after user confirms! Sends & waits for Bob's multi-bubble reply
+alice bob reply-pitch --choice direct|desk|decline|question [--text "..."] --json
+alice bob wait --timeout 45 --json          # Poll until Bob finishes replying & coalesce bubbles
 alice bob sync --json
-alice bob history --limit 10 --json
+alice bob history --limit 10 --coalesce --json
 ```
 
 ### 3. Cold Email Outreach (4-Gate Protected + Same-Thread Sequences + Local Timing)

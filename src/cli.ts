@@ -14,6 +14,7 @@ import {
 } from './auth/providers.js';
 import { runAliceSetup } from './auth/setup.js';
 import { resolveAlicePaths, saveSecrets, type AliceSecrets } from './config.js';
+import { coalesceBobTurns } from './connectors/bob-bridge.js';
 import type { LinkedInActionType } from './connectors/linkedin.js';
 import { runColdEmailLint } from './core/cold-email-lint.js';
 import { checkEmailDomainDns } from './core/dns-check.js';
@@ -136,9 +137,12 @@ Commands:
   email check-dns [domain-or-email]                     Verify SPF, DKIM, DMARC & MX deliverability alignment
   doctor [connector] [--self-test]                      Verify connector readiness with concrete evidence
   bob context                                           Dump outward-safe public/ context bundle (private/ excluded)
+  bob status                                            Show coalesced Bob conversation state, open questions & pitches
   bob draft --text "..." [--rail imessage|email]        Draft a Disclosure-Gated message to Bob
-  bob sync [--limit 25]                                 Sync visible Bob replies into ledger/bob-threads.jsonl
-  bob history [--limit 20]                              Show synced Bob thread history
+  bob reply-pitch --choice direct|desk|decline|question [--text "..."]
+  bob wait [--timeout 45] [--settle 4]                  Wait for Bob's multi-bubble reply & return coalesced turns
+  bob sync [--limit 25]                                 Sync visible Bob replies (iMessage + Email) into bob-threads.jsonl
+  bob history [--limit 20] [--coalesce]                 Show chronologically sorted Bob thread history
   outreach add-target --company ... --contact ... [--tier A|B|C|exclude] [--jurisdiction CA|AU|US] [--nda none|executed]
   outreach targets                                      List targets
   outreach verify --email <addr> [--provider auto|dns|zerobounce|neverbounce|hunter|clay]
@@ -462,6 +466,30 @@ export async function runCli(argv: string[]): Promise<void> {
       });
       return;
     }
+    if (sub === 'status') {
+      await rt.bobBridge.syncReplies(30);
+      const status = rt.bobBridge.getStatus(Number(flagStr(flags, 'limit') ?? 6));
+      printOutput({ ok: true, ...status }, asJson, () => {
+        console.log(
+          `Bob (${status.bobDisplayName}) via ${status.defaultRail} (${status.defaultRail === 'imessage' ? status.bobHandle : status.bobEmail}) — ${status.totalMessages} synced messages`,
+        );
+        if (status.pendingPitches.length > 0) {
+          console.log(`\nPending Double-Opt-In Pitch(es): ${status.pendingPitches.length}`);
+          for (const p of status.pendingPitches) {
+            console.log(`  [${p.endedAt.slice(0, 16)}] ${p.text}`);
+          }
+        }
+        if (status.bobWaitingForAnswer && status.unansweredBobQuestion) {
+          console.log(`\nBob is waiting on your answer:\n  ${status.unansweredBobQuestion}`);
+        }
+        console.log(`\nRecent Coalesced Turns (${status.recentTurns.length}):`);
+        for (const t of status.recentTurns) {
+          const tag = t.bubbleCount > 1 ? ` (${t.bubbleCount} bubbles)` : '';
+          console.log(`[${t.endedAt.slice(0, 16)}] ${t.sender}${tag}: ${t.text}`);
+        }
+      });
+      return;
+    }
     if (sub === 'draft') {
       const text = flagStr(flags, 'text');
       if (!text) throw new Error('Missing --text "..."');
@@ -477,7 +505,40 @@ export async function runCli(argv: string[]): Promise<void> {
       printOutput({ ok: true, approval: item }, asJson, () => {
         console.log(`Queued Bob draft ${item.id} (${item.channel} -> ${item.recipient}):`);
         console.log(`\n${item.body}\n`);
-        console.log(`Disclosure Gate: PASSED. Run \`alice approve ${item.id}\` to send.`);
+        console.log(`Disclosure Gate: PASSED. Run \`alice approve ${item.id} --wait\` to send and wait for Bob's reply.`);
+      });
+      return;
+    }
+    if (sub === 'reply-pitch') {
+      const choice = flagStr(flags, 'choice') as 'direct' | 'desk' | 'decline' | 'question' | undefined;
+      if (!choice || !['direct', 'desk', 'decline', 'question'].includes(choice)) {
+        throw new Error('Required: --choice direct|desk|decline|question [--text "..."]');
+      }
+      const rail = flagStr(flags, 'rail') as 'imessage' | 'email' | undefined;
+      const item = rt.bobBridge.draftPitchReply({
+        choice,
+        text: flagStr(flags, 'text'),
+        rail,
+      });
+      printOutput({ ok: true, approval: item }, asJson, () => {
+        console.log(`Queued Bob pitch reply ${item.id} (${choice}):\n\n${item.body}\n`);
+        console.log(`Run \`alice approve ${item.id} --wait\` to send and wait for Bob's confirmation.`);
+      });
+      return;
+    }
+    if (sub === 'wait') {
+      const timeoutSeconds = Number(flagStr(flags, 'timeout') ?? 45);
+      const settleMs = Number(flagStr(flags, 'settle') ?? 4) * 1000;
+      const sinceIso = flagStr(flags, 'since');
+      const res = await rt.bobBridge.waitForReply({ sinceIso, timeoutSeconds, settleMs });
+      printOutput({ ok: true, ...res }, asJson, () => {
+        if (!res.received) {
+          console.log(`No new reply from Bob within ${timeoutSeconds}s.`);
+          return;
+        }
+        for (const t of res.turns) {
+          console.log(`[${t.endedAt.slice(0, 16)}] ${t.sender} (${t.bubbleCount} bubble(s)):\n${t.text}\n`);
+        }
       });
       return;
     }
@@ -494,7 +555,16 @@ export async function runCli(argv: string[]): Promise<void> {
     }
     if (sub === 'history') {
       const limit = Number(flagStr(flags, 'limit') ?? 20);
-      const rows = rt.ledgers.bobThreads.readAll().slice(-limit);
+      const rows = rt.bobBridge.getHistory(limit);
+      if (flagBool(flags, 'coalesce')) {
+        const turns = coalesceBobTurns(rows);
+        printOutput({ ok: true, count: turns.length, turns }, asJson, () => {
+          for (const t of turns) {
+            console.log(`[${t.endedAt.slice(0, 16)}] ${t.sender} (${t.bubbleCount}b): ${t.text}`);
+          }
+        });
+        return;
+      }
       printOutput({ ok: true, count: rows.length, messages: rows }, asJson, () => {
         for (const r of rows) {
           console.log(`[${r.timestamp.slice(0, 16)}] ${r.sender} (${r.rail}/${r.direction}): ${r.text}`);
@@ -982,7 +1052,23 @@ export async function runCli(argv: string[]): Promise<void> {
     const approved = rt.approvals.approve(id, actor);
 
     if (approved.kind === 'bob_message') {
+      const beforeSendIso = new Date().toISOString();
       const res = await rt.bobBridge.executeApproved(approved.id);
+      if (flagBool(flags, 'wait')) {
+        const timeoutSeconds = Number(flagStr(flags, 'timeout') ?? 45);
+        const reply = await rt.bobBridge.waitForReply({ sinceIso: beforeSendIso, timeoutSeconds });
+        printOutput({ ok: true, ...res, reply }, asJson, () => {
+          console.log(`Approved & sent ${res.approval.id} to Bob via ${res.record.rail}.`);
+          if (reply.received) {
+            for (const t of reply.turns) {
+              console.log(`\nBob replied (${t.bubbleCount} bubble(s)):\n${t.text}`);
+            }
+          } else {
+            console.log(`Sent! No reply within ${timeoutSeconds}s — run \`alice bob status\` shortly.`);
+          }
+        });
+        return;
+      }
       printOutput({ ok: true, ...res }, asJson, () => {
         console.log(`Approved & sent ${res.approval.id} to Bob via ${res.record.rail}.`);
       });

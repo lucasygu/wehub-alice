@@ -126,11 +126,37 @@ export class IMessageConnector implements VerifiableConnector {
       ]);
       const rows = JSON.parse(stdout || '[]') as Array<{ messageCount?: number }>;
       const count = rows[0]?.messageCount ?? 0;
+
+      // Also verify Messages.app Automation (write/send readiness) via safe read-only probe
+      let automationReady = false;
+      let automationError: string | undefined;
+      try {
+        const probe = await this.execImpl(
+          'osascript',
+          ['-e', 'tell application "Messages" to get count of accounts'],
+          { timeout: 5_000 },
+        );
+        const acctCount = Number(probe.stdout.trim());
+        automationReady = Number.isFinite(acctCount) && acctCount >= 0;
+      } catch (autoErr) {
+        automationError = autoErr instanceof Error ? autoErr.message : String(autoErr);
+      }
+
+      if (!automationReady && automationError) {
+        return makeDoctorResult(
+          this.name,
+          'ok',
+          `macOS Messages database readable (${count} messages indexed), but Messages.app Automation probe failed (${automationError.slice(0, 120)}).`,
+          { dbPath: this.dbPath, messageCount: count, automationReady: false, automationError },
+          'Grant Automation permission for Messages.app in System Settings -> Privacy & Security -> Automation so Alice can send approved iMessages.',
+        );
+      }
+
       return makeDoctorResult(
         this.name,
         'ok',
-        `macOS Messages database readable (${count} messages indexed).`,
-        { dbPath: this.dbPath, messageCount: count },
+        `macOS Messages database readable (${count} messages indexed) & Messages.app Automation ready.`,
+        { dbPath: this.dbPath, messageCount: count, automationReady: true },
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -169,6 +195,7 @@ export class IMessageConnector implements VerifiableConnector {
       FROM message m
       JOIN handle h ON m.handle_id = h.ROWID
       WHERE ${whereClause}
+        AND COALESCE(m.associated_message_type, 0) = 0
         AND (
           (m.text IS NOT NULL AND TRIM(m.text) != '')
           OR m.attributedBody IS NOT NULL
@@ -223,9 +250,14 @@ export class IMessageConnector implements VerifiableConnector {
       '  set targetHandle to item 1 of argv',
       '  set msgBody to item 2 of argv',
       '  tell application "Messages"',
-      '    set targetService to 1st account whose service type = iMessage',
-      '    set targetParticipant to participant targetHandle of targetService',
-      '    send msgBody to targetParticipant',
+      '    try',
+      '      set targetService to 1st account whose service type = iMessage',
+      '      set targetParticipant to participant targetHandle of targetService',
+      '      send msgBody to targetParticipant',
+      '    on error',
+      '      set targetChat to 1st chat whose id contains targetHandle',
+      '      send msgBody to targetChat',
+      '    end try',
       '  end tell',
       'end run',
     ].join('\n');

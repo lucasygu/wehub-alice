@@ -1104,6 +1104,11 @@ export class EmailConnector implements VerifiableConnector {
     return updated;
   }
 
+  async listRecentInboxReplies(sinceIso?: string): Promise<EmailReplySummary[]> {
+    if (!this.adapter?.listRecentReplies) return [];
+    return this.adapter.listRecentReplies(sinceIso);
+  }
+
   async syncReplies(): Promise<{
     matchedReplies: OutreachRecord[];
     optedOut: OutreachRecord[];
