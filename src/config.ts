@@ -7,7 +7,13 @@ import { z } from 'zod';
 export const cronJobConfigSchema = z.object({
   id: z.string().min(1),
   schedule: z.string().min(1),
-  task: z.enum(['bob_sync', 'email_reply_sync', 'morning_digest', 'followup_check']),
+  task: z.enum([
+    'bob_sync',
+    'email_reply_sync',
+    'morning_digest',
+    'followup_check',
+    'scheduled_send',
+  ]),
   enabled: z.boolean().default(true),
   description: z.string().optional(),
 });
@@ -60,8 +66,17 @@ export const alicePolicySchema = z.object({
       provider: z.enum(['none', 'gmail', 'lark', 'smtp']).default('none'),
       fromEmail: z.string().default(''),
       fromName: z.string().default(''),
+      mailingAddress: z.string().default(''),
+      defaultJurisdiction: z.enum(['US', 'CA', 'AU', 'EU', 'OTHER']).default('US'),
       cooldownDays: z.number().int().min(0).default(14),
+      sameCompanyCooldownDays: z.number().int().min(0).default(3),
       maxDailyEmails: z.number().int().positive().default(25),
+      followupCadenceDays: z.array(z.number().int().positive()).default([3, 7, 14]),
+      maxTouches: z.number().int().positive().default(3),
+      strictColdEmailLint: z.boolean().default(false),
+      allowReservedWording: z.boolean().default(false),
+      dkimSelectors: z.array(z.string()).default(['google', 'selector1', 'selector2', 'default']),
+      trackerWebhookUrl: z.string().default(''),
       signature: z.string().default(''),
       smtpHost: z.string().default(''),
       smtpPort: z.number().int().default(587),
@@ -84,9 +99,14 @@ export const alicePolicySchema = z.object({
   linkedin: z
     .object({
       enabled: z.boolean().default(false),
+      accountTier: z.enum(['free', 'premium']).default('premium'),
+      maxMonthlyFreeConnectNotes: z.number().int().positive().default(4),
+      maxWeeklyConnects: z.number().int().positive().default(100),
       maxDailyProfileViews: z.number().int().positive().default(15),
       maxDailyConnectNotes: z.number().int().positive().default(8),
       maxDailyMessages: z.number().int().positive().default(5),
+      maxDailyComments: z.number().int().positive().default(5),
+      withdrawPendingAfterDays: z.number().int().positive().default(21),
       minDelaySeconds: z.number().int().min(5).default(45),
       maxDelaySeconds: z.number().int().min(10).default(180),
       quietHoursStart: z.number().int().min(0).max(23).default(22),
@@ -214,6 +234,15 @@ export const aliceSecretsSchema = z
     telegramBotToken: z.string().optional(),
     whatsappAccessToken: z.string().optional(),
     linkedinBridgeToken: z.string().optional(),
+    // Pluggable email verification & prospect sourcing providers
+    clayApiKey: z.string().optional(),
+    clayWebhookUrl: z.string().optional(),
+    zerobounceApiKey: z.string().optional(),
+    neverbounceApiKey: z.string().optional(),
+    hunterApiKey: z.string().optional(),
+    brightdataApiKey: z.string().optional(),
+    coresignalApiKey: z.string().optional(),
+    theirstackApiKey: z.string().optional(),
   })
   .passthrough();
 
@@ -295,6 +324,14 @@ export function loadSecrets(paths: AlicePaths): AliceSecrets {
     telegramBotToken: 'ALICE_TELEGRAM_BOT_TOKEN',
     whatsappAccessToken: 'ALICE_WHATSAPP_ACCESS_TOKEN',
     linkedinBridgeToken: 'ALICE_LINKEDIN_BRIDGE_TOKEN',
+    clayApiKey: 'ALICE_CLAY_API_KEY',
+    clayWebhookUrl: 'ALICE_CLAY_WEBHOOK_URL',
+    zerobounceApiKey: 'ALICE_ZEROBOUNCE_API_KEY',
+    neverbounceApiKey: 'ALICE_NEVERBOUNCE_API_KEY',
+    hunterApiKey: 'ALICE_HUNTER_API_KEY',
+    brightdataApiKey: 'ALICE_BRIGHTDATA_API_KEY',
+    coresignalApiKey: 'ALICE_CORESIGNAL_API_KEY',
+    theirstackApiKey: 'ALICE_THEIRSTACK_API_KEY',
   };
   for (const [k, envKey] of Object.entries(envMap)) {
     if (!envKey) continue;

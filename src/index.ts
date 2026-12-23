@@ -14,6 +14,7 @@ import { IMessageConnector, type ExecFileLike } from './connectors/imessage.js';
 import { LinkedInConnector } from './connectors/linkedin.js';
 import { WeChatConnector } from './connectors/wechat.js';
 import { ApprovalQueue } from './core/approval.js';
+import { listPortals } from './core/feedback-portal.js';
 import { materializeById, openLedgers, type AliceLedgers } from './core/ledger.js';
 import type { VerifiableConnector } from './core/verify.js';
 import { CronScheduler } from './daemon/cron.js';
@@ -33,9 +34,16 @@ export * from './core/workspace.js';
 export * from './core/disclosure-gate.js';
 export * from './core/fact-check.js';
 export * from './core/dedupe-gate.js';
+export * from './core/dns-check.js';
+export * from './core/cold-email-lint.js';
+export * from './core/feedback-portal.js';
+export * from './core/ledger-sync.js';
+export * from './core/outreach-report.js';
 export * from './core/approval.js';
 export * from './core/ledger.js';
 export * from './core/verify.js';
+export * from './tools/email-verify.js';
+export * from './tools/sourcing.js';
 export * from './connectors/imessage.js';
 export * from './connectors/bob-bridge.js';
 export * from './connectors/email.js';
@@ -161,7 +169,11 @@ export function createAliceRuntime(opts: {
       },
       email_reply_sync: async () => {
         const res = await email.syncReplies();
-        return `Scanned ${res.scanned} inbox email(s); matched ${res.matchedReplies.length} prospect repl(y/ies).`;
+        return `Scanned ${res.scanned} inbox email(s); matched ${res.matchedReplies.length} prospect repl(y/ies), ${res.optedOut.length} opt-out(s).`;
+      },
+      scheduled_send: async () => {
+        const res = await email.dispatchScheduled();
+        return `Dispatched ${res.dispatched.length} scheduled cold email(s) (${res.skipped} waiting for local send window).`;
       },
       followup_check: async () => {
         const nowMs = Date.now();
@@ -178,9 +190,9 @@ export function createAliceRuntime(opts: {
       },
       morning_digest: async () => {
         const pending = approvals.list('pending');
-        const due = materializeById(ledgers.outreach.readAll()).filter(
-          (r) => r.status === 'followup_due',
-        );
+        const due = email.listDueFollowups();
+        const liWithdrawDue = linkedin.listWithdrawDueInvites();
+        const upcomingPortals = listPortals(ledgers, { upcomingDays: 14 });
         const bobPitches = ledgers.bobThreads
           .readAll()
           .filter((b) => b.direction === 'inbound' && b.pitchDetected)
@@ -189,6 +201,8 @@ export function createAliceRuntime(opts: {
           `Alice Morning Digest (${new Date().toISOString().slice(0, 10)})`,
           `- Pending approvals: ${pending.length}`,
           `- Outreach follow-ups due: ${due.length}`,
+          `- LinkedIn 21d stale invites to withdraw: ${liWithdrawDue.length}`,
+          `- Portal/tender deadlines (next 14d): ${upcomingPortals.length}`,
           `- Recent Bob pitches: ${bobPitches.length}`,
         ].join('\n');
         const notified = await relay.notifyDigest(text);

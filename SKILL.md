@@ -1,28 +1,34 @@
 ---
 name: alice
 description: >
-  Open-source, harness-agnostic local personal assistant & outreach toolkit with strict
-  zero-backend isolation from Bob (bob.push.computer). Use to manage public/ vs private/
-  local context, draft Disclosure-Gated messages to Bob over iMessage/Email (Mode 1) or a
-  visible 3-way Lark/Slack/Telegram room (Mode 2), send fact-checked cold outreach emails,
-  propose "Jarvis" calendar slots, draft rate-limited LinkedIn outreach, search opt-in
-  local WeChat history into private/, and run local cron/reply watchers.
+  Open-source, harness-agnostic local personal assistant & B2B outreach toolkit with strict
+  zero-backend isolation from Bob (bob.push.computer). Includes self-contained OAuth/token
+  management, field-tested cold-email/LinkedIn/sourcing playbooks, SPF/DKIM/DMARC deliverability
+  checks, CASL/CAN-SPAM/AU Spam Act & pre-NDA/partner-CC linters, same-thread follow-up sequences,
+  email verification, vendor portal tracking, ICP feedback memory, CSV/Lark Bitable sync,
+  "Jarvis" calendar slots, rate-limited LinkedIn warm outreach, opt-in WeChat search, and Bob bridging.
 ---
 
-# Alice — Local Assistant & Visible Bob Bridge
+# Alice — Local Personal Assistant, B2B Outreach Engine & Visible Bob Bridge
 
 Alice runs **100% on the user's own computer** with **zero hidden backend calls** to Bob's cloud database. Works in Claude Code, Codex, Cursor, OpenCode, Hermes, or Push via the `alice` CLI (`--json` mode).
+
+## Bundled Field Playbooks (Read Before Drafting or Sourcing!)
+Whenever drafting cold emails, warming up LinkedIn prospects, or researching targets, follow the bundled playbooks installed alongside this skill:
+- **`playbooks/cold-email.md`**: Single-goal reply craft (50–125 words, plain text, 3–6 word memo subject, verifiable delta opener without over-inferring, yes/no ask + referral escape hatch, engineer-grade accuracy, non-binding wording, locale spelling, Tue–Thu 08:30 local morning timing, Day 3→7→14 same-thread value-add follow-ups, CASL/AU Spam Act/CAN-SPAM compliance, pre-NDA vs post-NDA & clean-thread partner-CC etiquette).
+- **`playbooks/linkedin.md`**: Comment-first warm-up (3–5/day on <48h–7d posts), Free (4 notes/mo, 200 chars) vs Premium (300 chars) limits, 21-day pending invite withdrawal, link-free DM #1, same-company multi-channel downgrade rule, zero automation on principal accounts.
+- **`playbooks/sourcing.md`**: Project-first discovery (Project → Need Signal → Company Role → Decision-Maker → Public Contact Channel), strict A/B/C/Exclude tiering, EPC/Advisor/Owner leverage order, conference/tender sourcing, and feedback-driven ICP memory.
 
 ## Non-Negotiable Safety Rules
 
 1. **Two-Zone Workspace (`public/` vs. `private/`):**
    - Only read files from `workspace/public/` when drafting messages to **Bob** or external prospects.
-   - NEVER pass `workspace/private/` files, NDA client lists, pricing floors, or raw WeChat captures into outward drafts. Alice's Disclosure Gate will hard-block them.
+   - NEVER pass `workspace/private/` files, NDA client lists, pricing floors, or raw WeChat captures into outward drafts. Alice's Disclosure Gate hard-blocks them.
 2. **Human Approval Before Every Outbound Send:**
-   - Every `draft` command creates a pending approval item (`ap_xxxx`). Show the user the exact message preview, recipient, and source URLs, and **wait for explicit user confirmation** before running `alice approve <ap_id>`.
-3. **Acceptance Checks Over Self-Report:**
-   - Before relying on a connector, run `alice doctor <connector> --json` and verify `state === "ok"`.
-   - For cold outreach citing prospect metrics, MW/GPU counts, or dates, ALWAYS attach verifiable official `--source-url https://...` links.
+   - Every `draft` / `followup` / `comment` command creates a pending approval item (`ap_xxxx`). Show the user the exact message preview, recipient, lint findings, warnings, and source URLs, and **wait for explicit user confirmation** before running `alice approve <ap_id>`.
+3. **Deliverability & Verification First:**
+   - Before any cold-email campaign, run `alice email check-dns` (confirm SPF + DKIM alignment + DMARC) and `alice outreach verify --email <addr>` (Alice hard-blocks `undeliverable` and `risky` emails).
+   - For cold outreach citing prospect metrics, capacities, or dates, ALWAYS attach verifiable official `--source-url https://...` links.
 
 ## Common Workflows
 
@@ -34,55 +40,78 @@ alice auth google --credentials <json> --enable-calendar   # Built-in Google PKC
 alice auth smtp --preset gmail --user you@example.com --stdin
 alice auth calcom --stdin                   # Auto-discovers Cal.com booking URL & eventTypeId
 alice auth lark --app-id <id> --stdin       # Self-contained Lark app & user token auto-refresh
+alice auth verify --provider zerobounce|neverbounce|hunter|clay --stdin
+alice auth source --provider coresignal|theirstack|brightdata|clay --stdin
+alice email check-dns                       # Preflight SPF / DKIM / DMARC alignment on sender domain
 alice doctor --json
 ```
 
 ### 2. Mode 1 — Talk to Bob on User's Behalf (iMessage / Email)
 ```bash
-# Draft a redacted update to Bob (+14155947399 or bob@push.computer)
 alice bob draft --text "We have 50MW gas power capacity in North America for 2028 delivery; looking for verified DC developers (anonymized pitch first, double opt-in)." --json
-
-# After user reviews and confirms:
-alice approve <ap_id> --json
-
-# Pull Bob's latest replies into ledger/bob-threads.jsonl (detects double-opt-in pitches)
+alice approve <ap_id> --json                # Only after user confirms!
 alice bob sync --json
 alice bob history --limit 10 --json
 ```
 
-### 3. Cold Email Outreach (Fact-With-Source + NDA + Dedupe Gated)
+### 3. Cold Email Outreach (4-Gate Protected + Same-Thread Sequences + Local Timing)
 ```bash
-alice outreach add-target --company "Acme DC" --contact "Alex Chen" --email "alex@acmedc.example" --source-url "https://acmedc.example/projects" --json
+# 1. Qualify & verify prospect first
+alice outreach add-target --company "Acme DC" --contact "Alex Chen" --email "alex@acmedc.example" --tier A --jurisdiction CA --timezone "America/Edmonton" --source-url "https://acmedc.example/projects" --json
+alice outreach verify --email "alex@acmedc.example" --json
+
+# 2. Lint & draft (4 gates: Disclosure + Fact-Source + Dedupe/Verification/Stagger + Cold-Email/CASL/NDA/CC Lint)
 alice outreach draft \
   --to "alex@acmedc.example" \
-  --subject "Q2 2027 50MW Gas Power Slot" \
-  --body "Saw Acme DC's announced 50MW expansion targeting Q2 2027..." \
+  --subject "Site X 2028 power supply" \
+  --body "Saw Acme DC's filing expanded Site X from 25 MW to 64 MW..." \
   --source-url "https://acmedc.example/projects" \
+  --local-morning \
   --json
-# Show preview & source URLs to user -> only send after confirmation:
+
+# 3. Show preview & warnings -> send/schedule only after confirmation:
 alice approve <ap_id> --json
+
+# 4. Manage same-thread Day 3 -> 7 -> 14 follow-ups, replies & auto-opt-outs
 alice outreach sync --json
+alice outreach followup --due --json
+alice outreach followup --id <out_id> --body "One extra data point on lead times..." --json
+alice outreach report --days 7 --json
 ```
 
-### 4. "Jarvis" Calendar Scheduling
+### 4. Sourcing, Vendor Portals, Feedback Loop & CSV/Lark Sync
 ```bash
-alice calendar slots --days 7 --count 3 --json
+# Public conference/filing extraction or pluggable provider search (auto-dedupes & applies ICP rejections)
+alice source web --url "https://conference.example/speakers" --json
+alice source search --provider theirstack --query "gas turbine commissioning" --region CA --json
+
+# Record accept/reject reasoning so future batches get smarter
+alice outreach feedback --company "GridOnly Corp" --decision reject --reason "Grid-connected + diesel backup only" --rule "Exclude grid-only sites with diesel backup" --json
+
+# Track vendor portals & public tenders (prevents double-registration & tender-rule violations)
+alice portal add --company "Acme DC" --name "ISNetworld" --url "https://isnetworld.com" --kind vendor_portal --status submitted --json
+alice portal list --upcoming-days 30 --json
+
+# Two-way offline Excel/CSV review & self-contained Lark Bitable sync
+alice ledger export --out targets.csv
+alice ledger import targets.csv
+alice ledger sync-lark --base-token <tok> --table-id <tbl> --direction push
 ```
 
-### 5. LinkedIn (Rate-Limited, Quiet-Hours Guarded) & Opt-In WeChat
+### 5. LinkedIn Warm Outreach (Comment-First, Tier-Aware, 21-Day Invite Hygiene)
 ```bash
 alice linkedin status --json
-alice linkedin draft --action connect_note --target "https://www.linkedin.com/in/example" --text "Hi Alex — ..." --json
+alice linkedin comment --target "https://www.linkedin.com/feed/update/..." --text "..." --json
+alice linkedin draft --action connect_note --target "https://www.linkedin.com/in/example" --company "Acme DC" --text "Hi Alex — ..." --json
+alice linkedin withdraw-due --json           # Pending invites older than 21 days
+alice linkedin mark --id <li_id> --status accepted|withdrawn --json
+```
 
-# WeChat is opt-in and captures strictly into workspace/private/
+### 6. "Jarvis" Calendar Slots, Opt-In WeChat & Mode 2 Local Daemon
+```bash
+alice calendar slots --days 7 --count 3 --json
 alice wechat search --query "H200" --json
 alice wechat capture --query "H200" --slug "h200-notes" --json
 alice wechat draft --to "Alex" --text "..." --json   # Human paste only; never auto-sends
-```
-
-### 6. Mode 2 — Local Daemon, Cron & Visible 3-Way Room (`User + Alice + Bob`)
-```bash
-# Starts loopback console (http://127.0.0.1:4242), cron watchers, and enabled Lark/Slack/Telegram gateways
 alice daemon start
 ```
-In the 3-way room, the user can type `/bob <message>`, `/status`, `approve <ap_id>`, or `cancel <ap_id>` (or click interactive buttons on Lark/Slack/Telegram). Alice mirrors Bob's replies verbatim into the room.

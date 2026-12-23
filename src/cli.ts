@@ -4,14 +4,52 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runGoogleOAuthLogin } from './auth/google.js';
-import { authCalcom, authLark, authSmtp, getAuthStatus } from './auth/providers.js';
+import {
+  authCalcom,
+  authLark,
+  authSmtp,
+  authToolProvider,
+  getAuthStatus,
+  type ToolAuthProvider,
+} from './auth/providers.js';
 import { runAliceSetup } from './auth/setup.js';
 import { resolveAlicePaths, saveSecrets, type AliceSecrets } from './config.js';
 import type { LinkedInActionType } from './connectors/linkedin.js';
-import { materializeById, type TargetRecord } from './core/ledger.js';
+import { runColdEmailLint } from './core/cold-email-lint.js';
+import { checkEmailDomainDns } from './core/dns-check.js';
+import {
+  listPortals,
+  recordIcpFeedback,
+  recordPortalEntry,
+  summarizeIcpFeedback,
+} from './core/feedback-portal.js';
+import {
+  extractEmailDomain,
+  materializeById,
+  type LinkedInInviteStatus,
+  type NdaStatus,
+  type OutreachJurisdiction,
+  type PortalKind,
+  type PortalStatus,
+  type TargetFit,
+  type TargetRecord,
+  type TargetTier,
+} from './core/ledger.js';
+import {
+  exportTargetsCsv,
+  importTargetsCsv,
+  syncTargetsWithLarkBitable,
+} from './core/ledger-sync.js';
+import { buildOutreachReport } from './core/outreach-report.js';
 import { buildPublicContextBundle, initWorkspace } from './core/workspace.js';
 import { writeLaunchdPlist } from './daemon/launchd.js';
 import { createAliceRuntime } from './index.js';
+import { verifyEmailAddress, type EmailVerifyProvider } from './tools/email-verify.js';
+import {
+  extractPublicSourcePage,
+  searchSourcingProvider,
+  type SourcingProvider,
+} from './tools/sourcing.js';
 
 interface ParsedArgs {
   positional: string[];
@@ -93,30 +131,50 @@ Commands:
   auth smtp [--preset gmail|outlook|lark] --user ... --pass ...
   auth calcom --api-key <key>|--stdin [--event-type-id <id>]
   auth lark --app-id <id> --app-secret <sec>|--stdin [--domain lark|feishu]
+  auth verify --provider zerobounce|neverbounce|hunter|clay [--webhook-url <url>] --api-key <k>|--stdin
+  auth source --provider coresignal|theirstack|brightdata|clay [--webhook-url <url>] --api-key <k>|--stdin
+  email check-dns [domain-or-email]                     Verify SPF, DKIM, DMARC & MX deliverability alignment
   doctor [connector] [--self-test]                      Verify connector readiness with concrete evidence
   bob context                                           Dump outward-safe public/ context bundle (private/ excluded)
   bob draft --text "..." [--rail imessage|email]        Draft a Disclosure-Gated message to Bob
   bob sync [--limit 25]                                 Sync visible Bob replies into ledger/bob-threads.jsonl
   bob history [--limit 20]                              Show synced Bob thread history
-  outreach add-target --company ... --contact ...       Add a prospect to ledger/targets.jsonl
+  outreach add-target --company ... --contact ... [--tier A|B|C|exclude] [--jurisdiction CA|AU|US] [--nda none|executed]
   outreach targets                                      List targets
-  outreach draft --to ... --subject ... --body ...      Draft cold email (NDA + Fact-Source + Dedupe gated)
-  outreach sync                                         Poll prospect replies into ledger/outreach.jsonl
+  outreach verify --email <addr> [--provider auto|dns|zerobounce|neverbounce|hunter|clay]
+  outreach lint --to ... --subject ... --body ...       Run cold-email craft, compliance & NDA/CC thread checks
+  outreach draft --to ... --subject ... --body ... [--cc ...] [--local-morning] [--scheduled-for <iso>]
+  outreach followup --due                               List outreach records due for same-thread follow-up
+  outreach followup --id <out_id> --body "..."          Draft same-thread value-add follow-up (Step 2..N)
+  outreach feedback --company ... --decision accept|partial|reject --reason "..." [--rule "..."]
+  outreach feedback --list                              List learned ICP accept/reject rules
+  outreach report [--days 7]                            Honest reply/meeting/opt-out/proxy-filtered report
+  outreach sync                                         Poll prospect replies & auto-enforce opt-outs
   outreach list                                         Show outreach ledger
+  portal add --company ... --name ... --url ... [--kind vendor_portal|public_tender] [--deadline <iso>]
+  portal list [--kind vendor_portal|public_tender] [--upcoming-days 30]
+  ledger export --out <targets.csv>                     Export unified targets + status ledger to CSV/Excel
+  ledger import <targets.csv>                           Merge offline CSV/Excel edits back into Alice ledger
+  ledger sync-lark --base-token <tok> --table-id <tbl> [--direction push|pull]
+  source web --url <https://...>                        Extract public contacts/links from a conference or filing page
+  source search --provider coresignal|theirstack|brightdata|clay --query "..." [--region CA] [--limit 10]
   calendar slots [--days 7] [--count 3]                 Propose free "Jarvis" meeting slots + booking snippet
   calendar record --title ... --email ... --start ... --end ...
-  linkedin status                                       Check LinkedIn daily caps & quiet-hours guard
-  linkedin draft --action connect_note|dm|post --target <url> --text "..."
+  linkedin status                                       Check LinkedIn daily/weekly/tier caps & quiet-hours guard
+  linkedin draft --action connect_note|dm|post|comment --target <url> --text "..." [--company ...]
+  linkedin comment --target <post-url> --text "..."     Queue a warm-up LinkedIn comment (3-5/day rule)
+  linkedin withdraw-due                                 List pending invitations older than 21 days to withdraw
+  linkedin mark --id <li_id> --status accepted|withdrawn|declined
   wechat search --query "..." [--limit 20]              Read-only search of opt-in local WeChat SQLite DBs
   wechat capture --query "..." --slug "..."             Capture WeChat context strictly into private/
   wechat draft --to "..." --text "..."                  Queue strictly human-gated WeChat draft
   approvals [--status pending|approved|executed|rejected]
-  approve <ap_id> [--actor "..."]                       Approve and execute an outbound action
+  approve <ap_id> [--actor "..."]                       Approve and execute (or schedule) an outbound action
   reject <ap_id> [--reason "..."]                       Cancel a pending outbound action
   secret set <key> <value|--stdin>                      Store a local credential in 0600 secrets.json
   daemon start [--host 127.0.0.1] [--port 4242]         Start local loopback console + cron + Mode 2 gateway
   daemon install-plist [--out <path>]                   Generate optional macOS LaunchAgent plist
-  install-skill [--target claude|codex|cursor|gemini|agents|all]  Install Alice SKILL.md into your AI harness(es)`);
+  install-skill [--target claude|codex|cursor|gemini|agents|all]  Install Alice SKILL.md + playbooks/ into harnesses`);
 }
 
 export async function runCli(argv: string[]): Promise<void> {
@@ -264,13 +322,37 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
 
-    throw new Error('Usage: alice auth <status|google|smtp|calcom|lark>');
+    if (sub === 'verify' || sub === 'source') {
+      const provider = (flagStr(flags, 'provider') ?? positional[2] ?? '').toLowerCase() as ToolAuthProvider;
+      const allowed: ToolAuthProvider[] =
+        sub === 'verify'
+          ? ['zerobounce', 'neverbounce', 'hunter', 'clay']
+          : ['coresignal', 'theirstack', 'brightdata', 'clay'];
+      if (!allowed.includes(provider)) {
+        throw new Error(`Invalid provider "${provider}". Allowed: ${allowed.join(', ')}`);
+      }
+      let apiKey = flagStr(flags, 'api-key');
+      const webhookUrl = flagStr(flags, 'webhook-url');
+      if (flagBool(flags, 'stdin') || (!apiKey && !webhookUrl)) {
+        apiKey = fs.readFileSync(0, 'utf8').trim();
+      }
+      const res = authToolProvider({ paths, provider, apiKey, webhookUrl });
+      printOutput({ ok: true, ...res }, asJson, () => {
+        console.log(
+          `Saved ${res.provider} credentials to ${paths.secretsPath} (mode 0600; key=${res.savedKey}, webhook=${res.savedWebhook}).`,
+        );
+      });
+      return;
+    }
+
+    throw new Error('Usage: alice auth <status|google|smtp|calcom|lark|verify|source>');
   }
 
   if (cmd === 'install-skill') {
     const target = (flagStr(flags, 'target') ?? 'all').toLowerCase();
     const currentDir = path.dirname(fileURLToPath(import.meta.url));
     const skillSource = path.resolve(currentDir, '../SKILL.md');
+    const playbooksSourceDir = path.resolve(currentDir, '../playbooks');
     if (!fs.existsSync(skillSource)) {
       throw new Error(`SKILL.md not found at ${skillSource}`);
     }
@@ -284,17 +366,28 @@ export async function runCli(argv: string[]): Promise<void> {
     };
     const targets = target === 'all' ? Object.keys(map) : [target];
     const installed: string[] = [];
+    const playbookFiles = fs.existsSync(playbooksSourceDir)
+      ? fs.readdirSync(playbooksSourceDir).filter((f) => f.endsWith('.md'))
+      : [];
     for (const t of targets) {
       const dest = map[t];
       if (!dest) {
         throw new Error(`Unknown install-skill target "${t}". Use claude, codex, cursor, gemini, agents, or all.`);
       }
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const skillDir = path.dirname(dest);
+      fs.mkdirSync(skillDir, { recursive: true });
       fs.copyFileSync(skillSource, dest);
+      if (playbookFiles.length > 0) {
+        const destPlaybooks = path.join(skillDir, 'playbooks');
+        fs.mkdirSync(destPlaybooks, { recursive: true });
+        for (const pf of playbookFiles) {
+          fs.copyFileSync(path.join(playbooksSourceDir, pf), path.join(destPlaybooks, pf));
+        }
+      }
       installed.push(dest);
     }
-    printOutput({ ok: true, source: skillSource, installed }, asJson, () => {
-      console.log(`Installed Alice SKILL.md to:\n- ${installed.join('\n- ')}`);
+    printOutput({ ok: true, source: skillSource, playbooks: playbookFiles, installed }, asJson, () => {
+      console.log(`Installed Alice SKILL.md (+ ${playbookFiles.length} playbooks) to:\n- ${installed.join('\n- ')}`);
     });
     return;
   }
@@ -316,6 +409,31 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   const rt = createAliceRuntime({ workspaceDir });
+
+  if (cmd === 'email' && sub === 'check-dns') {
+    const targetDomain =
+      positional[2] ||
+      flagStr(flags, 'domain') ||
+      rt.policy.outreach.fromEmail ||
+      rt.policy.profile.email;
+    if (!targetDomain) {
+      throw new Error('Usage: alice email check-dns <domain-or-email> [--selector <dkim>]');
+    }
+    const customSelectors = flagList(flags, 'selector');
+    const res = await checkEmailDomainDns(targetDomain, {
+      dkimSelectors: customSelectors.length ? customSelectors : rt.policy.outreach.dkimSelectors,
+    });
+    printOutput({ ok: res.status !== 'fail', ...res }, asJson, () => {
+      console.log(`DNS Deliverability Check: ${res.domain} -> ${res.status.toUpperCase()}`);
+      console.log(`  MX:    ${res.mx.present ? `OK (${res.mx.records.length} record(s))` : 'MISSING'}`);
+      console.log(`  SPF:   ${res.spf.present ? `OK (${res.spf.record})` : 'MISSING'}`);
+      console.log(`  DKIM:  ${res.dkim.present ? `OK (selector=${res.dkim.matchedSelector})` : `MISSING (checked: ${res.dkim.checkedSelectors.join(', ')})`}`);
+      console.log(`  DMARC: ${res.dmarc.present ? `OK (p=${res.dmarc.policy})` : 'MISSING'}`);
+      for (const issue of res.issues) console.log(`  ! ${issue}`);
+      for (const step of res.nextSteps) console.log(`  -> ${step}`);
+    });
+    return;
+  }
 
   if (cmd === 'doctor') {
     const filter = sub?.toLowerCase();
@@ -391,29 +509,87 @@ export async function runCli(argv: string[]): Promise<void> {
       const company = flagStr(flags, 'company');
       const contactName = flagStr(flags, 'contact');
       if (!company || !contactName) throw new Error('Required: --company "..." --contact "..."');
+      const email = flagStr(flags, 'email')?.toLowerCase();
       const rec: TargetRecord = {
         id: `tgt_${crypto.randomBytes(4).toString('hex')}`,
         company,
+        companyDomain: flagStr(flags, 'domain')?.toLowerCase() ?? extractEmailDomain(email),
         contactName,
         role: flagStr(flags, 'role'),
-        email: flagStr(flags, 'email')?.toLowerCase(),
+        email,
+        emailSourceUrl: flagStr(flags, 'email-source-url'),
         linkedinUrl: flagStr(flags, 'linkedin'),
         region: flagStr(flags, 'region'),
+        jurisdiction: flagStr(flags, 'jurisdiction') as OutreachJurisdiction | undefined,
+        timezone: flagStr(flags, 'timezone'),
         vertical: flagStr(flags, 'vertical'),
+        projectName: flagStr(flags, 'project'),
+        companyRole: flagStr(flags, 'company-role'),
         priority: (flagStr(flags, 'priority') as TargetRecord['priority']) ?? 'medium',
+        tier: flagStr(flags, 'tier') as TargetTier | undefined,
+        fit: flagStr(flags, 'fit') as TargetFit | undefined,
+        excludeReason: flagStr(flags, 'exclude-reason'),
+        ndaStatus: (flagStr(flags, 'nda') as NdaStatus | undefined) ?? 'none',
+        portalUrl: flagStr(flags, 'portal-url'),
         sourceUrl: flagStr(flags, 'source-url'),
         notes: flagStr(flags, 'notes'),
         addedAt: new Date().toISOString(),
       };
       rt.ledgers.targets.append(rec);
       printOutput({ ok: true, target: rec }, asJson, () => {
-        console.log(`Added target ${rec.id}: ${rec.contactName} @ ${rec.company}`);
+        console.log(`Added target ${rec.id}: ${rec.contactName} @ ${rec.company}${rec.tier ? ` [Tier ${rec.tier}]` : ''}`);
       });
       return;
     }
     if (sub === 'targets') {
       const targets = materializeById(rt.ledgers.targets.readAll());
       printOutput({ ok: true, count: targets.length, targets }, asJson);
+      return;
+    }
+    if (sub === 'verify') {
+      const email = flagStr(flags, 'email') ?? positional[2];
+      if (!email) throw new Error('Usage: alice outreach verify --email <addr> [--provider auto|dns|zerobounce|neverbounce|hunter|clay]');
+      const provider = (flagStr(flags, 'provider') ?? 'auto') as EmailVerifyProvider;
+      const res = await verifyEmailAddress(email, {
+        provider,
+        secrets: rt.secrets,
+        ledgers: rt.ledgers,
+      });
+      printOutput({ ok: res.status === 'deliverable', ...res }, asJson, () => {
+        console.log(`[${res.status.toUpperCase()}] ${res.email} (${res.provider}): ${res.detail}`);
+      });
+      return;
+    }
+    if (sub === 'lint') {
+      const to = flagStr(flags, 'to') ?? '';
+      const subject = flagStr(flags, 'subject') ?? '';
+      const body = flagStr(flags, 'body') ?? '';
+      if (!to || !subject || !body) {
+        throw new Error('Required: --to <email> --subject "..." --body "..."');
+      }
+      const allTargets = materializeById(rt.ledgers.targets.readAll());
+      const target = allTargets.find((t) => t.email?.toLowerCase() === to.trim().toLowerCase());
+      const res = runColdEmailLint({
+        to,
+        subject,
+        body,
+        step: Number(flagStr(flags, 'step') ?? 1),
+        cc: flagList(flags, 'cc'),
+        attachments: flagList(flags, 'attachment'),
+        threadId: flagStr(flags, 'thread-id'),
+        inReplyTo: flagStr(flags, 'in-reply-to'),
+        target,
+        jurisdiction: flagStr(flags, 'jurisdiction') as OutreachJurisdiction | undefined,
+        recipientTimezone: flagStr(flags, 'timezone'),
+        policy: rt.policy,
+      });
+      printOutput({ ok: res.passed, ...res }, asJson, () => {
+        console.log(`Cold Email Lint: ${res.passed ? 'PASSED' : 'BLOCKED'} (${res.wordCount} words, ${res.subjectWordCount}-word subject)`);
+        for (const f of res.findings) {
+          console.log(`  [${f.severity.toUpperCase()}] ${f.code}: ${f.message}`);
+        }
+        if (res.suggestedSendAt) console.log(`  Suggested send time: ${res.suggestedSendAt}`);
+      });
       return;
     }
     if (sub === 'draft') {
@@ -425,19 +601,99 @@ export async function runCli(argv: string[]): Promise<void> {
       }
       const res = rt.email.draftColdEmail({
         to,
+        cc: flagList(flags, 'cc').length ? flagList(flags, 'cc') : undefined,
         subject,
         body,
         recipientName: flagStr(flags, 'name'),
         company: flagStr(flags, 'company'),
         targetId: flagStr(flags, 'target-id'),
+        attachments: flagList(flags, 'attachment').length ? flagList(flags, 'attachment') : undefined,
+        allowAttachments: flagBool(flags, 'allow-attachments'),
+        threadId: flagStr(flags, 'thread-id'),
+        inReplyTo: flagStr(flags, 'in-reply-to'),
+        jurisdiction: flagStr(flags, 'jurisdiction') as OutreachJurisdiction | undefined,
+        recipientTimezone: flagStr(flags, 'timezone'),
+        scheduledFor: flagStr(flags, 'scheduled-for'),
+        localMorning: flagBool(flags, 'local-morning'),
         sourceUrls: flagList(flags, 'source-url'),
         sourceFiles: flagList(flags, 'source-file').length ? flagList(flags, 'source-file') : undefined,
         allowFollowup: flagBool(flags, 'followup'),
       });
       printOutput({ ok: true, ...res }, asJson, () => {
         console.log(`Queued cold email ${res.approval.id} -> ${to} ("${subject}")`);
+        if (res.outreach.scheduledFor) {
+          console.log(`Scheduled for local send window: ${res.outreach.scheduledFor}`);
+        }
+        for (const f of res.lint.findings) {
+          console.log(`  [LINT ${f.severity.toUpperCase()}] ${f.message}`);
+        }
+        for (const w of res.approval.checks.dedupe?.warnings ?? []) {
+          console.log(`  [WARN] ${w}`);
+        }
         console.log(`Run \`alice approve ${res.approval.id}\` after reviewing the draft.`);
       });
+      return;
+    }
+    if (sub === 'followup') {
+      if (flagBool(flags, 'due') || !flagStr(flags, 'id')) {
+        const due = rt.email.listDueFollowups();
+        printOutput({ ok: true, count: due.length, due }, asJson, () => {
+          if (due.length === 0) {
+            console.log('No follow-ups due.');
+            return;
+          }
+          for (const d of due) {
+            console.log(`${d.id} [step ${d.step ?? 1}/${d.maxSteps ?? 3}] ${d.recipientEmail} ("${d.subject}") due ${d.nextFollowupAt ?? 'now'}`);
+          }
+        });
+        return;
+      }
+      const id = flagStr(flags, 'id')!;
+      const body = flagStr(flags, 'body');
+      if (!body) throw new Error('Required: --id <out_id> --body "..."');
+      const res = rt.email.draftFollowup({
+        outreachId: id,
+        body,
+        sourceUrls: flagList(flags, 'source-url').length ? flagList(flags, 'source-url') : undefined,
+        cc: flagList(flags, 'cc').length ? flagList(flags, 'cc') : undefined,
+        scheduledFor: flagStr(flags, 'scheduled-for'),
+        localMorning: flagBool(flags, 'local-morning'),
+      });
+      printOutput({ ok: true, ...res }, asJson, () => {
+        console.log(`Queued same-thread follow-up ${res.approval.id} (Step ${res.outreach.step}/${res.outreach.maxSteps}) -> ${res.outreach.recipientEmail}`);
+      });
+      return;
+    }
+    if (sub === 'feedback') {
+      if (flagBool(flags, 'list') || (!flagStr(flags, 'company') && !flagStr(flags, 'reason'))) {
+        const summary = summarizeIcpFeedback(rt.ledgers);
+        printOutput({ ok: true, ...summary }, asJson);
+        return;
+      }
+      const company = flagStr(flags, 'company');
+      const decision = flagStr(flags, 'decision') as 'accept' | 'partial' | 'reject' | undefined;
+      const reason = flagStr(flags, 'reason');
+      if (!company || !decision || !reason) {
+        throw new Error('Required: --company "..." --decision accept|partial|reject --reason "..." [--rule "..."]');
+      }
+      const rec = recordIcpFeedback(rt.paths, rt.ledgers, {
+        targetId: flagStr(flags, 'target-id'),
+        company,
+        companyDomain: flagStr(flags, 'domain'),
+        contactName: flagStr(flags, 'contact'),
+        decision,
+        reason,
+        ruleExtracted: flagStr(flags, 'rule'),
+      });
+      printOutput({ ok: true, feedback: rec }, asJson, () => {
+        console.log(`Recorded ICP feedback ${rec.id} [${rec.decision.toUpperCase()}] for ${rec.company}: ${rec.reason}`);
+      });
+      return;
+    }
+    if (sub === 'report') {
+      const days = Number(flagStr(flags, 'days') ?? 7);
+      const report = buildOutreachReport(rt.ledgers, rt.policy, { days });
+      printOutput({ ok: true, report }, asJson);
       return;
     }
     if (sub === 'sync') {
@@ -448,6 +704,116 @@ export async function runCli(argv: string[]): Promise<void> {
     if (sub === 'list') {
       const items = materializeById(rt.ledgers.outreach.readAll());
       printOutput({ ok: true, count: items.length, outreach: items }, asJson);
+      return;
+    }
+  }
+
+  if (cmd === 'portal') {
+    if (sub === 'add') {
+      const company = flagStr(flags, 'company');
+      const portalName = flagStr(flags, 'name') ?? 'Vendor Portal';
+      const portalUrl = flagStr(flags, 'url');
+      if (!company || !portalUrl) {
+        throw new Error('Required: --company "..." --url <https://...> [--name "..."] [--kind vendor_portal|public_tender]');
+      }
+      const rec = recordPortalEntry(rt.ledgers, {
+        company,
+        companyDomain: flagStr(flags, 'domain'),
+        portalName,
+        portalUrl,
+        kind: (flagStr(flags, 'kind') as PortalKind | undefined) ?? 'vendor_portal',
+        status: (flagStr(flags, 'status') as PortalStatus | undefined) ?? 'pending',
+        projectName: flagStr(flags, 'project'),
+        deadlineIso: flagStr(flags, 'deadline'),
+        notes: flagStr(flags, 'notes'),
+      });
+      printOutput({ ok: true, portal: rec }, asJson, () => {
+        console.log(`Recorded ${rec.kind} ${rec.id} for ${rec.company}: ${rec.portalName} [${rec.status}]`);
+      });
+      return;
+    }
+    if (sub === 'list' || !sub) {
+      const upcomingStr = flagStr(flags, 'upcoming-days');
+      const items = listPortals(rt.ledgers, {
+        kind: flagStr(flags, 'kind') as PortalKind | undefined,
+        status: flagStr(flags, 'status') as PortalStatus | undefined,
+        upcomingDays: upcomingStr ? Number(upcomingStr) : undefined,
+      });
+      printOutput({ ok: true, count: items.length, portals: items }, asJson);
+      return;
+    }
+  }
+
+  if (cmd === 'ledger') {
+    if (sub === 'export') {
+      const outPath = flagStr(flags, 'out') ?? positional[2];
+      const res = exportTargetsCsv(rt.ledgers, outPath);
+      printOutput({ ok: true, rowCount: res.rowCount, outPath: res.outPath }, asJson, () => {
+        if (res.outPath) {
+          console.log(`Exported ${res.rowCount} target(s) to ${res.outPath}`);
+        } else {
+          console.log(res.csv);
+        }
+      });
+      return;
+    }
+    if (sub === 'import') {
+      const filePath = flagStr(flags, 'file') ?? positional[2];
+      if (!filePath) throw new Error('Usage: alice ledger import <targets.csv>');
+      const res = importTargetsCsv(rt.ledgers, { filePath });
+      printOutput({ ok: true, ...res }, asJson, () => {
+        console.log(
+          `Merged CSV: ${res.imported} imported, ${res.updated} updated, ${res.skipped} skipped, ${res.feedbackRecorded} ICP feedback rule(s) recorded.`,
+        );
+      });
+      return;
+    }
+    if (sub === 'sync-lark') {
+      const baseToken = flagStr(flags, 'base-token');
+      const tableId = flagStr(flags, 'table-id');
+      const direction = (flagStr(flags, 'direction') === 'pull' ? 'pull' : 'push') as 'push' | 'pull';
+      if (!baseToken || !tableId) {
+        throw new Error('Usage: alice ledger sync-lark --base-token <tok> --table-id <tbl> [--direction push|pull]');
+      }
+      const res = await syncTargetsWithLarkBitable({
+        paths: rt.paths,
+        policy: rt.policy,
+        secrets: rt.secrets,
+        ledgers: rt.ledgers,
+        baseToken,
+        tableId,
+        direction,
+      });
+      printOutput({ ok: true, ...res }, asJson, () => {
+        console.log(`Lark Bitable ${res.direction}: ${res.syncedCount} synced, ${res.skippedCount} skipped.`);
+      });
+      return;
+    }
+  }
+
+  if (cmd === 'source') {
+    if (sub === 'web') {
+      const url = flagStr(flags, 'url') ?? positional[2];
+      if (!url) throw new Error('Usage: alice source web --url <https://...>');
+      const res = await extractPublicSourcePage(url);
+      printOutput({ ok: true, ...res }, asJson);
+      return;
+    }
+    if (sub === 'search') {
+      const provider = (flagStr(flags, 'provider') ?? '').toLowerCase() as SourcingProvider;
+      const query = flagStr(flags, 'query');
+      if (!provider || !query) {
+        throw new Error('Usage: alice source search --provider coresignal|theirstack|brightdata|clay --query "..." [--region CA]');
+      }
+      const res = await searchSourcingProvider({
+        provider,
+        query,
+        region: flagStr(flags, 'region'),
+        limit: Number(flagStr(flags, 'limit') ?? 10),
+        secrets: rt.secrets,
+        ledgers: rt.ledgers,
+      });
+      printOutput({ ok: true, ...res }, asJson);
       return;
     }
   }
@@ -487,10 +853,61 @@ export async function runCli(argv: string[]): Promise<void> {
       const checks = {
         profile_view: rt.linkedin.checkRateLimit('profile_view'),
         connect_note: rt.linkedin.checkRateLimit('connect_note'),
+        comment: rt.linkedin.checkRateLimit('comment'),
         dm: rt.linkedin.checkRateLimit('dm'),
         post: rt.linkedin.checkRateLimit('post'),
       };
-      printOutput({ ok: true, enabled: rt.policy.linkedin.enabled, checks }, asJson);
+      const withdrawDue = rt.linkedin.listWithdrawDueInvites();
+      printOutput(
+        {
+          ok: true,
+          enabled: rt.policy.linkedin.enabled,
+          accountTier: rt.policy.linkedin.accountTier,
+          withdrawDueCount: withdrawDue.length,
+          checks,
+        },
+        asJson,
+      );
+      return;
+    }
+    if (sub === 'withdraw-due') {
+      const items = rt.linkedin.listWithdrawDueInvites();
+      printOutput({ ok: true, count: items.length, invites: items }, asJson, () => {
+        if (items.length === 0) {
+          console.log('No pending LinkedIn invitations older than 21 days.');
+          return;
+        }
+        for (const i of items) {
+          console.log(`${i.id} sent ${i.timestamp.slice(0, 10)} -> ${i.targetUrl}`);
+        }
+      });
+      return;
+    }
+    if (sub === 'mark') {
+      const id = flagStr(flags, 'id');
+      const status = flagStr(flags, 'status') as LinkedInInviteStatus | undefined;
+      if (!id || !status) {
+        throw new Error('Usage: alice linkedin mark --id <li_id> --status accepted|withdrawn|declined');
+      }
+      const updated = rt.linkedin.markInviteStatus(id, status);
+      printOutput({ ok: true, activity: updated }, asJson);
+      return;
+    }
+    if (sub === 'comment') {
+      const targetUrl = flagStr(flags, 'target');
+      const body = flagStr(flags, 'text');
+      if (!targetUrl || !body) throw new Error('Required: --target <post-url> --text "..."');
+      const item = rt.linkedin.draftAction({
+        action: 'comment',
+        targetUrl,
+        body,
+        company: flagStr(flags, 'company'),
+        companyDomain: flagStr(flags, 'domain'),
+        contactName: flagStr(flags, 'contact'),
+      });
+      printOutput({ ok: true, approval: item }, asJson, () => {
+        console.log(`Queued LinkedIn warm-up comment ${item.id} -> ${targetUrl}`);
+      });
       return;
     }
     if (sub === 'draft') {
@@ -498,9 +915,19 @@ export async function runCli(argv: string[]): Promise<void> {
       const targetUrl = flagStr(flags, 'target');
       const body = flagStr(flags, 'text');
       if (!targetUrl || !body) throw new Error('Required: --target <linkedin-url> --text "..."');
-      const item = rt.linkedin.draftAction({ action, targetUrl, body });
+      const item = rt.linkedin.draftAction({
+        action,
+        targetUrl,
+        body,
+        company: flagStr(flags, 'company'),
+        companyDomain: flagStr(flags, 'domain'),
+        contactName: flagStr(flags, 'contact'),
+      });
       printOutput({ ok: true, approval: item }, asJson, () => {
         console.log(`Queued LinkedIn ${action} draft ${item.id} -> ${targetUrl}`);
+        for (const w of (item.metadata.warnings as string[] | undefined) ?? []) {
+          console.log(`  [WARN] ${w}`);
+        }
       });
       return;
     }

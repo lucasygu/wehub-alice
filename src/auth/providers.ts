@@ -420,6 +420,50 @@ export async function authLark(opts: {
   };
 }
 
+export type ToolAuthProvider =
+  | 'zerobounce'
+  | 'neverbounce'
+  | 'hunter'
+  | 'clay'
+  | 'coresignal'
+  | 'theirstack'
+  | 'brightdata';
+
+export function authToolProvider(opts: {
+  paths: AlicePaths;
+  provider: ToolAuthProvider;
+  apiKey?: string;
+  webhookUrl?: string;
+}): { provider: ToolAuthProvider; savedKey: boolean; savedWebhook: boolean } {
+  const patch: Record<string, string> = {};
+  const key = opts.apiKey?.trim();
+  const webhook = opts.webhookUrl?.trim();
+
+  const keyFieldMap: Record<ToolAuthProvider, string> = {
+    zerobounce: 'zerobounceApiKey',
+    neverbounce: 'neverbounceApiKey',
+    hunter: 'hunterApiKey',
+    clay: 'clayApiKey',
+    coresignal: 'coresignalApiKey',
+    theirstack: 'theirstackApiKey',
+    brightdata: 'brightdataApiKey',
+  };
+
+  if (key) patch[keyFieldMap[opts.provider]] = key;
+  if (opts.provider === 'clay' && webhook) patch.clayWebhookUrl = webhook;
+
+  if (Object.keys(patch).length === 0) {
+    throw new Error(`Provide --api-key (or --stdin)${opts.provider === 'clay' ? ' and/or --webhook-url' : ''} for ${opts.provider}.`);
+  }
+
+  saveSecrets(opts.paths, patch);
+  return {
+    provider: opts.provider,
+    savedKey: Boolean(key),
+    savedWebhook: Boolean(opts.provider === 'clay' && webhook),
+  };
+}
+
 /**
  * Redacted summary of all locally managed Alice credentials (never returns raw secrets!).
  */
@@ -459,6 +503,15 @@ export function getAuthStatus(paths: AlicePaths): Record<string, unknown> {
       appId: s.larkAppId || policy.gateway.lark.appId || null,
       hasUserToken: Boolean(s.larkUserAccessToken || s.larkUserRefreshToken),
       userAutoRefresh: Boolean(s.larkUserRefreshToken && (s.larkAppId || policy.gateway.lark.appId) && s.larkAppSecret),
+    },
+    verificationAndSourcing: {
+      zerobounce: Boolean(s.zerobounceApiKey),
+      neverbounce: Boolean(s.neverbounceApiKey),
+      hunter: Boolean(s.hunterApiKey),
+      clay: Boolean(s.clayApiKey || s.clayWebhookUrl),
+      coresignal: Boolean(s.coresignalApiKey),
+      theirstack: Boolean(s.theirstackApiKey),
+      brightdata: Boolean(s.brightdataApiKey),
     },
     activeProviders: {
       bobRail: policy.bob.defaultRail,

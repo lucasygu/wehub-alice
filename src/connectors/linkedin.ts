@@ -2,7 +2,14 @@ import crypto from 'node:crypto';
 import type { AlicePaths, AlicePolicy, AliceSecrets } from '../config.js';
 import type { ApprovalItem, ApprovalQueue } from '../core/approval.js';
 import { runDisclosureGate } from '../core/disclosure-gate.js';
-import type { AliceLedgers, LinkedInActivityRecord } from '../core/ledger.js';
+import {
+  extractEmailDomain,
+  isCorporateDomain,
+  materializeById,
+  type AliceLedgers,
+  type LinkedInActivityRecord,
+  type LinkedInInviteStatus,
+} from '../core/ledger.js';
 import {
   makeDoctorResult,
   type ConnectorDoctorResult,
@@ -10,13 +17,17 @@ import {
 } from '../core/verify.js';
 import { buildPublicContextBundle } from '../core/workspace.js';
 
-export type LinkedInActionType = 'profile_view' | 'connect_note' | 'dm' | 'post';
+export type LinkedInActionType = 'profile_view' | 'connect_note' | 'dm' | 'post' | 'comment';
 
 export interface LinkedInRateCheck {
   allowed: boolean;
   reason?: string;
   usedToday: number;
   dailyCap: number;
+  usedThisWeek?: number;
+  weeklyCap?: number;
+  freeNotesUsedThisMonth?: number;
+  freeNotesMonthlyCap?: number;
   inQuietHours: boolean;
   suggestedDelaySeconds: number;
 }
@@ -45,8 +56,9 @@ export function isInQuietHours(hour: number, start: number, end: number): boolea
 
 /**
  * Rate-limited LinkedIn Outreach Connector:
- * enforces hard daily caps, quiet hours, jittered spacing, Disclosure Gate,
- * and mandatory human approval before any connect note, DM, or post.
+ * enforces hard daily + weekly caps, Free vs Premium connect-note caps, 21-day pending invite
+ * withdrawal tracking, comment warm-up quotas, quiet hours, same-company collision warnings,
+ * Disclosure Gate, and mandatory human approval before any outbound action.
  */
 export class LinkedInConnector implements VerifiableConnector {
   readonly name = 'linkedin';
@@ -82,6 +94,8 @@ export class LinkedInConnector implements VerifiableConnector {
         return li.maxDailyConnectNotes;
       case 'dm':
         return li.maxDailyMessages;
+      case 'comment':
+        return li.maxDailyComments;
       case 'post':
         return 3;
     }
@@ -93,80 +107,140 @@ export class LinkedInConnector implements VerifiableConnector {
     const hour = getLocalHour(now, tz);
     const inQuietHours = isInQuietHours(hour, li.quietHoursStart, li.quietHoursEnd);
 
+    const allExecuted = materializeById(this.ledgers.linkedinActivity.readAll()).filter(
+      (r) => r.status === 'executed',
+    );
     const dayStart = new Date(now);
     dayStart.setUTCHours(0, 0, 0, 0);
-    const executedToday = this.ledgers.linkedinActivity
-      .readAll()
-      .filter(
-        (r) =>
-          r.status === 'executed' &&
-          r.action === action &&
-          new Date(r.timestamp).getTime() >= dayStart.getTime(),
-      );
+    const executedToday = allExecuted.filter(
+      (r) => r.action === action && new Date(r.timestamp).getTime() >= dayStart.getTime(),
+    );
+
+    const weekStartMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    const connectsThisWeek = allExecuted.filter(
+      (r) => r.action === 'connect_note' && new Date(r.timestamp).getTime() >= weekStartMs,
+    ).length;
+
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const connectsThisMonth = allExecuted.filter(
+      (r) => r.action === 'connect_note' && new Date(r.timestamp).getTime() >= monthStart.getTime(),
+    ).length;
 
     const dailyCap = this.dailyCapFor(action);
     const usedToday = executedToday.length;
     const span = Math.max(1, li.maxDelaySeconds - li.minDelaySeconds);
     const suggestedDelaySeconds = li.minDelaySeconds + Math.floor(Math.random() * span);
 
+    const base: LinkedInRateCheck = {
+      allowed: true,
+      usedToday,
+      dailyCap,
+      usedThisWeek: action === 'connect_note' ? connectsThisWeek : undefined,
+      weeklyCap: action === 'connect_note' ? li.maxWeeklyConnects : undefined,
+      freeNotesUsedThisMonth:
+        action === 'connect_note' && li.accountTier === 'free' ? connectsThisMonth : undefined,
+      freeNotesMonthlyCap:
+        action === 'connect_note' && li.accountTier === 'free'
+          ? li.maxMonthlyFreeConnectNotes
+          : undefined,
+      inQuietHours,
+      suggestedDelaySeconds,
+    };
+
     if (!li.enabled) {
       return {
+        ...base,
         allowed: false,
         reason: 'LinkedIn connector is disabled in policy.yaml (linkedin.enabled = false).',
-        usedToday,
-        dailyCap,
-        inQuietHours,
-        suggestedDelaySeconds,
       };
     }
 
     if (inQuietHours) {
       return {
+        ...base,
         allowed: false,
         reason: `LinkedIn quiet-hours guard active (${li.quietHoursStart}:00–${li.quietHoursEnd}:00 ${tz}). Try again during daytime hours.`,
-        usedToday,
-        dailyCap,
-        inQuietHours,
-        suggestedDelaySeconds,
       };
     }
 
     if (usedToday >= dailyCap) {
       return {
+        ...base,
         allowed: false,
         reason: `LinkedIn daily cap reached for ${action} (${usedToday}/${dailyCap}). Cooling down until tomorrow.`,
-        usedToday,
-        dailyCap,
-        inQuietHours,
-        suggestedDelaySeconds,
       };
     }
 
-    const latestExecuted = this.ledgers.linkedinActivity
-      .readAll()
-      .filter((r) => r.status === 'executed')
-      .sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
+    if (action === 'connect_note' && connectsThisWeek >= li.maxWeeklyConnects) {
+      return {
+        ...base,
+        allowed: false,
+        reason: `LinkedIn weekly connect cap reached (${connectsThisWeek}/${li.maxWeeklyConnects}). Wait until older invites roll off.`,
+      };
+    }
+
+    if (
+      action === 'connect_note' &&
+      li.accountTier === 'free' &&
+      connectsThisMonth >= li.maxMonthlyFreeConnectNotes
+    ) {
+      return {
+        ...base,
+        allowed: false,
+        reason: `Free LinkedIn personalized connect-note cap reached (${connectsThisMonth}/${li.maxMonthlyFreeConnectNotes} this month). Upgrade to Premium (set linkedin.accountTier: premium) or connect without a note.`,
+      };
+    }
+
+    const latestExecuted = allExecuted.sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
     if (latestExecuted) {
       const elapsedSec = (now.getTime() - new Date(latestExecuted.timestamp).getTime()) / 1000;
       if (elapsedSec < li.minDelaySeconds) {
         return {
+          ...base,
           allowed: false,
           reason: `LinkedIn cooldown active: wait ${Math.ceil(li.minDelaySeconds - elapsedSec)}s before next action.`,
-          usedToday,
-          dailyCap,
-          inQuietHours,
-          suggestedDelaySeconds,
         };
       }
     }
 
-    return {
-      allowed: true,
-      usedToday,
-      dailyCap,
-      inQuietHours,
-      suggestedDelaySeconds,
+    return base;
+  }
+
+  /**
+   * Lists pending invitations older than `withdrawPendingAfterDays` (default 21 days)
+   * so the user can withdraw them before LinkedIn restricts the account.
+   */
+  listWithdrawDueInvites(now = new Date()): LinkedInActivityRecord[] {
+    const cutoffDays = this.policy.linkedin.withdrawPendingAfterDays ?? 21;
+    const cutoffMs = now.getTime() - cutoffDays * 24 * 60 * 60 * 1000;
+    return materializeById(this.ledgers.linkedinActivity.readAll())
+      .filter(
+        (r) =>
+          r.action === 'connect_note' &&
+          r.status === 'executed' &&
+          (r.inviteStatus === undefined || r.inviteStatus === 'pending') &&
+          new Date(r.timestamp).getTime() <= cutoffMs,
+      )
+      .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  }
+
+  markInviteStatus(
+    activityId: string,
+    inviteStatus: LinkedInInviteStatus,
+    now = new Date(),
+  ): LinkedInActivityRecord {
+    const existing = materializeById(this.ledgers.linkedinActivity.readAll()).find(
+      (r) => r.id === activityId,
+    );
+    if (!existing) throw new Error(`LinkedIn activity "${activityId}" not found.`);
+    const updated: LinkedInActivityRecord = {
+      ...existing,
+      inviteStatus,
+      acceptedAt: inviteStatus === 'accepted' ? now.toISOString() : existing.acceptedAt,
+      withdrawnAt: inviteStatus === 'withdrawn' ? now.toISOString() : existing.withdrawnAt,
     };
+    this.ledgers.linkedinActivity.append(updated);
+    return updated;
   }
 
   async doctor(): Promise<ConnectorDoctorResult> {
@@ -176,13 +250,15 @@ export class LinkedInConnector implements VerifiableConnector {
         this.name,
         'disabled',
         'LinkedIn connector is disabled (linkedin.enabled = false).',
-        { caps: { views: li.maxDailyProfileViews, notes: li.maxDailyConnectNotes, dms: li.maxDailyMessages } },
+        { caps: { views: li.maxDailyProfileViews, notes: li.maxDailyConnectNotes, dms: li.maxDailyMessages, comments: li.maxDailyComments } },
         'Set linkedin.enabled: true in policy.yaml to turn on rate-limited LinkedIn drafting.',
       );
     }
 
     const dmCheck = this.checkRateLimit('dm');
     const noteCheck = this.checkRateLimit('connect_note');
+    const commentCheck = this.checkRateLimit('comment');
+    const withdrawDue = this.listWithdrawDueInvites();
 
     if (li.bridgeEndpoint) {
       try {
@@ -202,8 +278,8 @@ export class LinkedInConnector implements VerifiableConnector {
         return makeDoctorResult(
           this.name,
           'ok',
-          `LinkedIn bridge healthy (${noteCheck.usedToday}/${noteCheck.dailyCap} notes, ${dmCheck.usedToday}/${dmCheck.dailyCap} DMs used today).`,
-          { bridgeEndpoint: li.bridgeEndpoint, inQuietHours: dmCheck.inQuietHours },
+          `LinkedIn bridge healthy (${noteCheck.usedToday}/${noteCheck.dailyCap} notes, ${commentCheck.usedToday}/${commentCheck.dailyCap} comments, ${dmCheck.usedToday}/${dmCheck.dailyCap} DMs; tier=${li.accountTier}, withdrawDue=${withdrawDue.length}).`,
+          { bridgeEndpoint: li.bridgeEndpoint, inQuietHours: dmCheck.inQuietHours, withdrawDue: withdrawDue.length },
         );
       } catch (err) {
         return makeDoctorResult(
@@ -217,8 +293,13 @@ export class LinkedInConnector implements VerifiableConnector {
     return makeDoctorResult(
       this.name,
       'ok',
-      `LinkedIn human-gated draft mode ready (${noteCheck.usedToday}/${noteCheck.dailyCap} notes, ${dmCheck.usedToday}/${dmCheck.dailyCap} DMs used today).`,
-      { mode: 'human_gated_draft', inQuietHours: dmCheck.inQuietHours },
+      `LinkedIn human-gated draft mode ready (${noteCheck.usedToday}/${noteCheck.dailyCap} notes, ${commentCheck.usedToday}/${commentCheck.dailyCap} comments, ${dmCheck.usedToday}/${dmCheck.dailyCap} DMs used today; tier=${li.accountTier}${withdrawDue.length ? `, ${withdrawDue.length} invite(s) due for 21d withdrawal` : ''}).`,
+      {
+        mode: 'human_gated_draft',
+        accountTier: li.accountTier,
+        inQuietHours: dmCheck.inQuietHours,
+        withdrawDueCount: withdrawDue.length,
+      },
     );
   }
 
@@ -226,6 +307,9 @@ export class LinkedInConnector implements VerifiableConnector {
     action: LinkedInActionType;
     targetUrl: string;
     body: string;
+    company?: string;
+    companyDomain?: string;
+    contactName?: string;
     sourceFiles?: string[];
     now?: Date;
   }): ApprovalItem {
@@ -234,9 +318,33 @@ export class LinkedInConnector implements VerifiableConnector {
       throw new Error(rate.reason ?? 'LinkedIn rate limit blocked action.');
     }
 
-    if (input.action === 'connect_note' && input.body.trim().length > 300) {
+    const maxChars = this.policy.linkedin.accountTier === 'free' ? 200 : 300;
+    if (input.action === 'connect_note' && input.body.trim().length > maxChars) {
       throw new Error(
-        `LinkedIn connection note exceeds 300 characters (${input.body.trim().length}). Shorten it first.`,
+        `LinkedIn connection note exceeds ${maxChars} characters for "${this.policy.linkedin.accountTier}" tier (${input.body.trim().length}). Shorten it first.`,
+      );
+    }
+
+    // CASL / AU Spam Act & zero-pitch DM #1 hygiene check
+    const warnings: string[] = [];
+    if (input.action === 'dm' && /https?:\/\//i.test(input.body)) {
+      warnings.push(
+        'LinkedIn DM contains a URL. Keep DM #1 link-free and non-promotional (CASL / AU Spam Act compliance & higher reply rate).',
+      );
+    }
+
+    // Same-company multi-channel collision check (Jade's rule: if company already engaged, use light non-pitch connect)
+    const domain = input.companyDomain?.trim().toLowerCase();
+    const companyLower = input.company?.trim().toLowerCase();
+    const priorEmail = materializeById(this.ledgers.outreach.readAll()).find(
+      (r) =>
+        Boolean(r.sentAt) &&
+        ((domain && isCorporateDomain(domain) && (r.companyDomain ?? extractEmailDomain(r.recipientEmail)) === domain) ||
+          (companyLower && r.company?.toLowerCase() === companyLower)),
+    );
+    if (priorEmail) {
+      warnings.push(
+        `Company "${priorEmail.company ?? domain}" was already emailed (${priorEmail.recipientEmail} on ${priorEmail.sentAt?.slice(0, 10)}). Keep this LinkedIn touch light and non-pitch.`,
       );
     }
 
@@ -250,6 +358,7 @@ export class LinkedInConnector implements VerifiableConnector {
       policy: this.policy,
     });
 
+    const activityId = `li_${crypto.randomBytes(4).toString('hex')}`;
     const approval = this.approvals.enqueue({
       kind: 'linkedin_action',
       channel: `linkedin:${input.action}`,
@@ -257,20 +366,29 @@ export class LinkedInConnector implements VerifiableConnector {
       body: input.body.trim(),
       sourceFiles,
       metadata: {
+        activityId,
         linkedinAction: input.action,
         targetUrl: input.targetUrl,
+        company: input.company,
+        companyDomain: domain,
+        contactName: input.contactName,
         suggestedDelaySeconds: rate.suggestedDelaySeconds,
+        warnings: warnings.length ? warnings : undefined,
       },
       checks: { disclosure },
       now: input.now,
     });
 
     this.ledgers.linkedinActivity.append({
-      id: `li_${crypto.randomBytes(4).toString('hex')}`,
+      id: activityId,
       action: input.action,
       targetUrl: input.targetUrl,
+      company: input.company,
+      companyDomain: domain,
+      contactName: input.contactName,
       timestamp: (input.now ?? new Date()).toISOString(),
       status: 'drafted',
+      inviteStatus: input.action === 'connect_note' ? 'pending' : undefined,
       approvalId: approval.id,
     });
 
@@ -334,12 +452,20 @@ export class LinkedInConnector implements VerifiableConnector {
       receipt.instructions = 'Approved for manual paste into LinkedIn (no auto-click bridge configured).';
     }
 
+    const activityId =
+      typeof item.metadata.activityId === 'string'
+        ? item.metadata.activityId
+        : `li_${crypto.randomBytes(4).toString('hex')}`;
     const activity: LinkedInActivityRecord = {
-      id: `li_${crypto.randomBytes(4).toString('hex')}`,
+      id: activityId,
       action,
       targetUrl: item.recipient,
+      company: item.metadata.company as string | undefined,
+      companyDomain: item.metadata.companyDomain as string | undefined,
+      contactName: item.metadata.contactName as string | undefined,
       timestamp: now.toISOString(),
       status: 'executed',
+      inviteStatus: action === 'connect_note' ? 'pending' : undefined,
       approvalId: item.id,
     };
     this.ledgers.linkedinActivity.append(activity);

@@ -6,12 +6,22 @@ import { GoogleTokenProvider } from '../auth/google.js';
 import { LarkTokenProvider } from '../auth/providers.js';
 import type { AlicePaths, AlicePolicy, AliceSecrets } from '../config.js';
 import { ApprovalQueue, type ApprovalItem } from '../core/approval.js';
+import {
+  classifyOpenEvent,
+  computeNextLocalBusinessSlot,
+  isOptOutReply,
+  runColdEmailLint,
+  type ColdEmailLintResult,
+} from '../core/cold-email-lint.js';
 import { runDedupeAndQuotaCheck } from '../core/dedupe-gate.js';
 import { runDisclosureGate } from '../core/disclosure-gate.js';
+import { checkEmailDomainDns, type DnsResolverLike } from '../core/dns-check.js';
 import { runFactWithSourceCheck } from '../core/fact-check.js';
 import {
+  extractEmailDomain,
   materializeById,
   type AliceLedgers,
+  type OutreachJurisdiction,
   type OutreachRecord,
 } from '../core/ledger.js';
 import {
@@ -31,19 +41,24 @@ function parseCliJson<T>(raw: string): T {
 
 export interface SendRawEmailInput {
   to: string;
+  cc?: string[];
   subject: string;
   text: string;
   inReplyTo?: string;
+  references?: string;
+  threadId?: string;
 }
 
 export interface SendRawEmailResult {
   messageId: string;
+  threadId?: string;
   provider: 'gmail' | 'lark' | 'smtp';
   sentAt: string;
 }
 
 export interface EmailReplySummary {
   externalMessageId: string;
+  threadId?: string;
   fromEmail: string;
   subject: string;
   snippet: string;
@@ -52,14 +67,25 @@ export interface EmailReplySummary {
 
 export interface ColdEmailDraftInput {
   to: string;
+  cc?: string[];
   recipientName?: string;
   company?: string;
   targetId?: string;
   subject: string;
   body: string;
+  attachments?: string[];
+  allowAttachments?: boolean;
+  step?: number;
+  threadId?: string;
+  inReplyTo?: string;
+  jurisdiction?: OutreachJurisdiction;
+  recipientTimezone?: string;
+  scheduledFor?: string;
+  localMorning?: boolean;
   sourceUrls?: string[];
   sourceFiles?: string[];
   allowFollowup?: boolean;
+  now?: Date;
 }
 
 export interface EmailTransportAdapter {
@@ -81,13 +107,14 @@ function buildRfc2822(fromHeader: string, input: SendRawEmailInput): string {
   const headers = [
     `From: ${fromHeader}`,
     `To: ${input.to}`,
+    ...(input.cc?.length ? [`Cc: ${input.cc.join(', ')}`] : []),
     `Subject: ${input.subject}`,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset="UTF-8"',
   ];
   if (input.inReplyTo) {
     headers.push(`In-Reply-To: ${input.inReplyTo}`);
-    headers.push(`References: ${input.inReplyTo}`);
+    headers.push(`References: ${input.references ?? input.inReplyTo}`);
   }
   return `${headers.join('\r\n')}\r\n\r\n${input.text}`;
 }
@@ -152,16 +179,17 @@ export class GmailRestAdapter implements EmailTransportAdapter {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ raw }),
+        body: JSON.stringify(input.threadId ? { raw, threadId: input.threadId } : { raw }),
       },
     );
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`Gmail send failed (${res.status}): ${txt}`);
     }
-    const json = (await res.json()) as { id?: string };
+    const json = (await res.json()) as { id?: string; threadId?: string };
     return {
       messageId: json.id ?? `gmail_${crypto.randomUUID()}`,
+      threadId: json.threadId ?? input.threadId,
       provider: 'gmail',
       sentAt: new Date().toISOString(),
     };
@@ -252,7 +280,7 @@ export class GwsGmailAdapter implements EmailTransportAdapter {
 
   async send(input: SendRawEmailInput): Promise<SendRawEmailResult> {
     const raw = encodeBase64Url(buildRfc2822(this.fromHeader, input));
-    const json = await this.runGws<{ id?: string }>([
+    const json = await this.runGws<{ id?: string; threadId?: string }>([
       'gmail',
       'users',
       'messages',
@@ -260,10 +288,11 @@ export class GwsGmailAdapter implements EmailTransportAdapter {
       '--params',
       JSON.stringify({ userId: 'me' }),
       '--json',
-      JSON.stringify({ raw }),
+      JSON.stringify(input.threadId ? { raw, threadId: input.threadId } : { raw }),
     ]);
     return {
       messageId: json.id ?? `gmail_${crypto.randomUUID()}`,
+      threadId: json.threadId ?? input.threadId,
       provider: 'gmail',
       sentAt: new Date().toISOString(),
     };
@@ -487,12 +516,15 @@ export class SmtpAdapter implements EmailTransportAdapter {
     const info = await transporter.sendMail({
       from: this.fromHeader,
       to: input.to,
+      cc: input.cc,
       subject: input.subject,
       text: input.text,
       inReplyTo: input.inReplyTo,
+      references: input.references ?? input.inReplyTo,
     });
     return {
       messageId: info.messageId || `smtp_${crypto.randomUUID()}`,
+      threadId: input.threadId ?? info.messageId,
       provider: 'smtp',
       sentAt: new Date().toISOString(),
     };
@@ -507,6 +539,8 @@ export class EmailConnector implements VerifiableConnector {
   private readonly approvals: ApprovalQueue;
   private readonly ledgers: AliceLedgers;
   private readonly adapter?: EmailTransportAdapter;
+  private readonly customAdapterProvided: boolean;
+  private readonly dnsResolver?: DnsResolverLike;
 
   constructor(deps: {
     paths: AlicePaths;
@@ -516,12 +550,15 @@ export class EmailConnector implements VerifiableConnector {
     ledgers: AliceLedgers;
     adapter?: EmailTransportAdapter;
     fetchImpl?: typeof fetch;
+    dnsResolver?: DnsResolverLike;
   }) {
     this.paths = deps.paths;
     this.policy = deps.policy;
     this.secrets = deps.secrets;
     this.approvals = deps.approvals;
     this.ledgers = deps.ledgers;
+    this.customAdapterProvided = Boolean(deps.adapter);
+    this.dnsResolver = deps.dnsResolver;
     this.adapter = deps.adapter ?? this.buildDefaultAdapter(deps.fetchImpl);
   }
 
@@ -579,7 +616,7 @@ export class EmailConnector implements VerifiableConnector {
     return undefined;
   }
 
-  async doctor(opts: { sendSelfTest?: boolean } = {}): Promise<ConnectorDoctorResult> {
+  async doctor(opts: { sendSelfTest?: boolean; checkDns?: boolean } = {}): Promise<ConnectorDoctorResult> {
     if (this.policy.outreach.provider === 'none') {
       return makeDoctorResult(
         this.name,
@@ -596,7 +633,7 @@ export class EmailConnector implements VerifiableConnector {
         'misconfigured',
         `Email provider "${this.policy.outreach.provider}" selected, but required credentials are missing.`,
         { provider: this.policy.outreach.provider },
-        'Run `alice secret set` or set ALICE_GMAIL_ACCESS_TOKEN / ALICE_LARK_USER_ACCESS_TOKEN / ALICE_SMTP_USER + ALICE_SMTP_PASS.',
+        'Run `alice auth google`, `alice auth smtp`, or `alice auth lark` to configure self-contained credentials.',
       );
     }
 
@@ -613,9 +650,33 @@ export class EmailConnector implements VerifiableConnector {
         identity: check.identity,
       };
 
+      const senderAddr = check.identity || this.policy.outreach.fromEmail || this.policy.profile.email;
+      const shouldCheckDns = opts.checkDns ?? (!this.customAdapterProvided || Boolean(this.dnsResolver));
+      let dnsNote = '';
+      if (shouldCheckDns && senderAddr && senderAddr.includes('@')) {
+        try {
+          const dnsRes = await checkEmailDomainDns(senderAddr, {
+            dkimSelectors: this.policy.outreach.dkimSelectors,
+            resolver: this.dnsResolver,
+          });
+          evidence.dns = {
+            domain: dnsRes.domain,
+            status: dnsRes.status,
+            spf: dnsRes.spf.present,
+            dkim: dnsRes.dkim.present ? dnsRes.dkim.matchedSelector : false,
+            dmarc: dnsRes.dmarc.present ? dnsRes.dmarc.policy : false,
+            issues: dnsRes.issues,
+          };
+          if (dnsRes.status !== 'pass') {
+            dnsNote = ` [DNS ${dnsRes.status.toUpperCase()}: ${dnsRes.issues[0] ?? 'check SPF/DKIM/DMARC'}]`;
+          }
+        } catch {
+          // Non-fatal in offline environments
+        }
+      }
+
       if (opts.sendSelfTest) {
-        const selfAddr = check.identity || this.policy.outreach.fromEmail || this.policy.profile.email;
-        if (!selfAddr) {
+        if (!senderAddr) {
           return makeDoctorResult(
             this.name,
             'misconfigured',
@@ -624,14 +685,14 @@ export class EmailConnector implements VerifiableConnector {
           );
         }
         const sent = await this.adapter.send({
-          to: selfAddr,
+          to: senderAddr,
           subject: '[Alice Doctor] Email Connection Verification',
           text: `Alice verified outbound email delivery via ${this.adapter.provider} at ${new Date().toISOString()}.`,
         });
         evidence.selfTestMessageId = sent.messageId;
       }
 
-      return makeDoctorResult(this.name, 'ok', check.detail, evidence);
+      return makeDoctorResult(this.name, 'ok', `${check.detail}${dnsNote}`, evidence);
     } catch (err) {
       return makeDoctorResult(
         this.name,
@@ -643,19 +704,49 @@ export class EmailConnector implements VerifiableConnector {
   }
 
   /**
-   * Drafts a cold outreach email after passing ALL three deterministic acceptance gates:
+   * Drafts a cold outreach email after passing ALL four deterministic acceptance gates:
    * 1. Disclosure Gate (public-only + NDA + secret scan)
    * 2. Fact-With-Source Gate (concrete figures/dates must cite official source URLs)
-   * 3. Dedupe & Daily Quota Gate (respects cooldownDays & opt-outs in ledger/outreach.jsonl)
+   * 3. Dedupe, Verification & Multi-Channel Gate (cooldowns, opt-outs, verified status, company stagger, portals)
+   * 4. Cold-Email Lint Gate (word count, subject, clichés, CASL/AU/CAN-SPAM, pre-NDA, partner-CC clean thread)
    */
   draftColdEmail(input: ColdEmailDraftInput): {
     approval: ApprovalItem;
     outreach: OutreachRecord;
+    lint: ColdEmailLintResult;
   } {
+    const now = input.now ?? new Date();
     const bundle = buildPublicContextBundle(this.paths);
     const sourceFiles = input.sourceFiles ?? bundle.sourceFiles;
-    const signature = this.policy.outreach.signature.trim();
+    const signatureParts = [
+      this.policy.outreach.signature.trim(),
+      this.policy.outreach.mailingAddress.trim() &&
+      !this.policy.outreach.signature
+        .toLowerCase()
+        .includes(this.policy.outreach.mailingAddress.trim().toLowerCase())
+        ? this.policy.outreach.mailingAddress.trim()
+        : '',
+    ].filter(Boolean);
+    const signature = signatureParts.join('\n');
     const fullBody = signature ? `${input.body.trim()}\n\n${signature}` : input.body.trim();
+
+    const allTargets = materializeById(this.ledgers.targets.readAll());
+    const normalizedTo = input.to.trim().toLowerCase();
+    const matchedTarget = input.targetId
+      ? allTargets.find((t) => t.id === input.targetId)
+      : allTargets.find((t) => t.email?.trim().toLowerCase() === normalizedTo);
+    const companyDomain = matchedTarget?.companyDomain ?? extractEmailDomain(normalizedTo);
+    const allOutreach = this.ledgers.outreach.readAll();
+    const priorThreadRecords = input.threadId
+      ? materializeById(allOutreach).filter((r) => r.threadId === input.threadId)
+      : materializeById(allOutreach).filter((r) => r.recipientEmail.toLowerCase() === normalizedTo);
+
+    const recipientTimezone = input.recipientTimezone ?? matchedTarget?.timezone;
+    const scheduledFor =
+      input.scheduledFor ??
+      (input.localMorning && recipientTimezone
+        ? computeNextLocalBusinessSlot(recipientTimezone, now)
+        : undefined);
 
     const disclosure = runDisclosureGate({
       text: `${input.subject}\n\n${fullBody}`,
@@ -673,11 +764,38 @@ export class EmailConnector implements VerifiableConnector {
 
     const dedupe = runDedupeAndQuotaCheck({
       recipientEmail: input.to,
-      records: this.ledgers.outreach.readAll(),
+      records: allOutreach,
+      targets: allTargets,
+      portals: this.ledgers.portals.readAll(),
+      linkedinActivity: this.ledgers.linkedinActivity.readAll(),
+      company: input.company ?? matchedTarget?.company,
       policy: this.policy,
       allowFollowup: input.allowFollowup,
+      now,
     });
 
+    const coldEmailLint = runColdEmailLint({
+      to: input.to,
+      subject: input.subject,
+      body: input.body,
+      fullBody,
+      step: input.step ?? 1,
+      cc: input.cc,
+      attachments: input.attachments,
+      allowAttachmentsOnFirstTouch: input.allowAttachments,
+      threadId: input.threadId,
+      inReplyTo: input.inReplyTo,
+      priorThreadRecords,
+      target: matchedTarget,
+      jurisdiction: input.jurisdiction ?? matchedTarget?.jurisdiction,
+      recipientTimezone,
+      scheduledFor,
+      policy: this.policy,
+      now,
+    });
+
+    const step = input.step ?? 1;
+    const maxSteps = this.policy.outreach.maxTouches ?? 3;
     const outreachId = `out_${crypto.randomBytes(4).toString('hex')}`;
     const approval = this.approvals.enqueue({
       kind: 'cold_email',
@@ -689,30 +807,110 @@ export class EmailConnector implements VerifiableConnector {
       sourceUrls: factCheck.validSourceUrls,
       metadata: {
         outreachId,
-        targetId: input.targetId,
-        recipientName: input.recipientName,
-        company: input.company,
+        targetId: input.targetId ?? matchedTarget?.id,
+        recipientName: input.recipientName ?? matchedTarget?.contactName,
+        company: input.company ?? matchedTarget?.company,
+        companyDomain,
+        cc: input.cc,
+        attachments: input.attachments,
+        threadId: input.threadId,
+        inReplyTo: input.inReplyTo,
+        step,
+        maxSteps,
+        scheduledFor,
+        jurisdiction: input.jurisdiction ?? matchedTarget?.jurisdiction,
       },
-      checks: { disclosure, factCheck, dedupe },
+      checks: { disclosure, factCheck, dedupe, coldEmailLint },
+      now,
     });
 
     const outreach: OutreachRecord = {
       id: outreachId,
-      targetId: input.targetId,
-      recipientEmail: input.to.trim().toLowerCase(),
-      recipientName: input.recipientName,
-      company: input.company,
+      targetId: input.targetId ?? matchedTarget?.id,
+      recipientEmail: normalizedTo,
+      recipientName: input.recipientName ?? matchedTarget?.contactName,
+      company: input.company ?? matchedTarget?.company,
+      companyDomain,
+      cc: input.cc,
+      attachments: input.attachments,
       channel: this.policy.outreach.provider === 'none' ? 'smtp' : this.policy.outreach.provider,
       subject: input.subject.trim(),
       bodyPreview: fullBody.slice(0, 220),
       sourceUrls: factCheck.validSourceUrls,
       status: 'drafted',
       approvalId: approval.id,
-      createdAt: new Date().toISOString(),
+      threadId: input.threadId,
+      step,
+      maxSteps,
+      jurisdiction: input.jurisdiction ?? matchedTarget?.jurisdiction,
+      scheduledFor,
+      createdAt: now.toISOString(),
     };
     this.ledgers.outreach.append(outreach);
 
-    return { approval, outreach };
+    return { approval, outreach, lint: coldEmailLint };
+  }
+
+  /**
+   * Creates a value-add same-thread follow-up (Step 2..N) for a previously sent outreach record.
+   * Replies inside the exact same threadId / In-Reply-To and blocks empty bump pings.
+   */
+  draftFollowup(input: {
+    outreachId: string;
+    body: string;
+    sourceUrls?: string[];
+    cc?: string[];
+    scheduledFor?: string;
+    localMorning?: boolean;
+    now?: Date;
+  }): { approval: ApprovalItem; outreach: OutreachRecord; lint: ColdEmailLintResult } {
+    const prior = materializeById(this.ledgers.outreach.readAll()).find(
+      (r) => r.id === input.outreachId,
+    );
+    if (!prior) throw new Error(`Outreach record "${input.outreachId}" not found.`);
+    if (prior.status === 'opted_out' || prior.status === 'do_not_contact') {
+      throw new Error(`Recipient ${prior.recipientEmail} is marked ${prior.status}; refusing follow-up.`);
+    }
+    const nextStep = (prior.step ?? 1) + 1;
+    const maxSteps = prior.maxSteps ?? this.policy.outreach.maxTouches ?? 3;
+    if (nextStep > maxSteps) {
+      this.ledgers.outreach.append({ ...prior, status: 'paused' });
+      throw new Error(
+        `Max follow-up touches (${maxSteps}) already reached for ${prior.recipientEmail}. Record paused until a new trigger arrives.`,
+      );
+    }
+    const subject = /^re:/i.test(prior.subject) ? prior.subject : `Re: ${prior.subject}`;
+    return this.draftColdEmail({
+      to: prior.recipientEmail,
+      cc: input.cc,
+      recipientName: prior.recipientName,
+      company: prior.company,
+      targetId: prior.targetId,
+      subject,
+      body: input.body,
+      step: nextStep,
+      threadId: prior.threadId ?? prior.externalMessageId,
+      inReplyTo: prior.rfcMessageId ?? prior.externalMessageId,
+      jurisdiction: prior.jurisdiction,
+      scheduledFor: input.scheduledFor,
+      localMorning: input.localMorning,
+      sourceUrls: input.sourceUrls ?? prior.sourceUrls,
+      allowFollowup: true,
+      now: input.now,
+    });
+  }
+
+  listDueFollowups(now = new Date()): OutreachRecord[] {
+    const nowMs = now.getTime();
+    return materializeById(this.ledgers.outreach.readAll())
+      .filter(
+        (r) =>
+          r.status === 'followup_due' ||
+          (r.status === 'sent' &&
+            Boolean(r.nextFollowupAt) &&
+            new Date(r.nextFollowupAt!).getTime() <= nowMs),
+      )
+      .sort((a, b) => (a.nextFollowupAt ?? '').localeCompare(b.nextFollowupAt ?? ''));
   }
 
   async sendRaw(input: SendRawEmailInput): Promise<SendRawEmailResult> {
@@ -724,11 +922,16 @@ export class EmailConnector implements VerifiableConnector {
     return this.adapter.send(input);
   }
 
-  async executeApproved(approvalId: string): Promise<{
+  async executeApproved(
+    approvalId: string,
+    opts: { now?: Date; forceSendNow?: boolean } = {},
+  ): Promise<{
     approval: ApprovalItem;
     outreach: OutreachRecord;
+    scheduled?: boolean;
   }> {
-    const item = this.approvals.get(approvalId);
+    const now = opts.now ?? new Date();
+    const item = this.approvals.get(approvalId, now);
     if (!item) throw new Error(`Approval "${approvalId}" not found.`);
     if (item.kind !== 'cold_email') {
       throw new Error(`Approval "${approvalId}" is kind "${item.kind}", expected "cold_email".`);
@@ -737,18 +940,68 @@ export class EmailConnector implements VerifiableConnector {
       throw new Error(`Refusing to send unapproved email "${approvalId}" (status: ${item.status}).`);
     }
 
+    const scheduledFor =
+      typeof item.metadata.scheduledFor === 'string' ? item.metadata.scheduledFor : undefined;
+    const outreachId = String(
+      item.metadata.outreachId ?? `out_${crypto.randomBytes(4).toString('hex')}`,
+    );
+    const existing = materializeById(this.ledgers.outreach.readAll()).find(
+      (r) => r.id === outreachId,
+    );
+
+    if (scheduledFor && !opts.forceSendNow && new Date(scheduledFor).getTime() > now.getTime()) {
+      const scheduledRec: OutreachRecord = {
+        id: outreachId,
+        targetId: existing?.targetId ?? (item.metadata.targetId as string | undefined),
+        recipientEmail: item.recipient.toLowerCase(),
+        recipientName: existing?.recipientName ?? (item.metadata.recipientName as string | undefined),
+        company: existing?.company ?? (item.metadata.company as string | undefined),
+        companyDomain:
+          existing?.companyDomain ??
+          (item.metadata.companyDomain as string | undefined) ??
+          extractEmailDomain(item.recipient),
+        cc: (item.metadata.cc as string[] | undefined) ?? existing?.cc,
+        channel: this.policy.outreach.provider === 'none' ? 'smtp' : this.policy.outreach.provider,
+        subject: item.subject || '(no subject)',
+        bodyPreview: item.body.slice(0, 220),
+        sourceUrls: item.sourceUrls,
+        status: 'scheduled',
+        approvalId: item.id,
+        threadId: (item.metadata.threadId as string | undefined) ?? existing?.threadId,
+        step: (item.metadata.step as number | undefined) ?? existing?.step ?? 1,
+        maxSteps:
+          (item.metadata.maxSteps as number | undefined) ??
+          existing?.maxSteps ??
+          this.policy.outreach.maxTouches,
+        scheduledFor,
+        createdAt: existing?.createdAt ?? item.createdAt,
+      };
+      this.ledgers.outreach.append(scheduledRec);
+      return { approval: item, outreach: scheduledRec, scheduled: true };
+    }
+
     try {
       const sent = await this.sendRaw({
         to: item.recipient,
+        cc: item.metadata.cc as string[] | undefined,
         subject: item.subject || '(no subject)',
         text: item.body,
+        inReplyTo: item.metadata.inReplyTo as string | undefined,
+        threadId: item.metadata.threadId as string | undefined,
       });
 
-      const nextFollowup = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
-      const outreachId = String(item.metadata.outreachId ?? `out_${crypto.randomBytes(4).toString('hex')}`);
-      const existing = materializeById(this.ledgers.outreach.readAll()).find(
-        (r) => r.id === outreachId,
-      );
+      const step = (item.metadata.step as number | undefined) ?? existing?.step ?? 1;
+      const maxSteps =
+        (item.metadata.maxSteps as number | undefined) ??
+        existing?.maxSteps ??
+        this.policy.outreach.maxTouches ??
+        3;
+      const cadence = this.policy.outreach.followupCadenceDays ?? [3, 7, 14];
+      const daysUntilNext = cadence[Math.min(step - 1, cadence.length - 1)] ?? 7;
+      const nextFollowup =
+        step < maxSteps
+          ? new Date(now.getTime() + daysUntilNext * 24 * 60 * 60 * 1000).toISOString()
+          : undefined;
 
       const updatedOutreach: OutreachRecord = {
         id: outreachId,
@@ -756,39 +1009,112 @@ export class EmailConnector implements VerifiableConnector {
         recipientEmail: item.recipient.toLowerCase(),
         recipientName: existing?.recipientName ?? (item.metadata.recipientName as string | undefined),
         company: existing?.company ?? (item.metadata.company as string | undefined),
+        companyDomain:
+          existing?.companyDomain ??
+          (item.metadata.companyDomain as string | undefined) ??
+          extractEmailDomain(item.recipient),
+        cc: (item.metadata.cc as string[] | undefined) ?? existing?.cc,
         channel: sent.provider,
         subject: item.subject || '(no subject)',
         bodyPreview: item.body.slice(0, 220),
         sourceUrls: item.sourceUrls,
-        status: 'sent',
+        status: step >= maxSteps ? 'paused' : 'sent',
         approvalId: item.id,
         externalMessageId: sent.messageId,
+        rfcMessageId: sent.messageId,
+        threadId: sent.threadId ?? (item.metadata.threadId as string | undefined) ?? sent.messageId,
+        step,
+        maxSteps,
+        scheduledFor,
         createdAt: existing?.createdAt ?? item.createdAt,
         sentAt: sent.sentAt,
         nextFollowupAt: nextFollowup,
       };
       this.ledgers.outreach.append(updatedOutreach);
 
-      const executed = this.approvals.markExecuted(item.id, {
-        provider: sent.provider,
-        messageId: sent.messageId,
-        sentAt: sent.sentAt,
-      });
+      const executed = this.approvals.markExecuted(
+        item.id,
+        {
+          provider: sent.provider,
+          messageId: sent.messageId,
+          threadId: updatedOutreach.threadId,
+          sentAt: sent.sentAt,
+        },
+        now,
+      );
       return { approval: executed, outreach: updatedOutreach };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.approvals.markFailed(item.id, msg);
+      this.approvals.markFailed(item.id, msg, now);
       throw err;
     }
   }
 
-  async syncReplies(): Promise<{ matchedReplies: OutreachRecord[]; scanned: number }> {
+  /**
+   * Dispatches all approved cold emails whose `scheduledFor <= now` (run via local cron).
+   */
+  async dispatchScheduled(now = new Date()): Promise<{ dispatched: OutreachRecord[]; skipped: number }> {
+    const approved = this.approvals
+      .list('approved', now)
+      .filter((a) => a.kind === 'cold_email' && typeof a.metadata.scheduledFor === 'string');
+    const dispatched: OutreachRecord[] = [];
+    let skipped = 0;
+
+    for (const item of approved) {
+      const sched = new Date(String(item.metadata.scheduledFor)).getTime();
+      if (sched > now.getTime()) {
+        skipped += 1;
+        continue;
+      }
+      const res = await this.executeApproved(item.id, { now, forceSendNow: true });
+      dispatched.push(res.outreach);
+    }
+    return { dispatched, skipped };
+  }
+
+  /**
+   * Records a proxy-filtered open event onto an outreach record.
+   */
+  recordOpenEvent(
+    outreachId: string,
+    input: { userAgent?: string; ip?: string; senderIps?: string[]; note?: string; now?: Date },
+  ): OutreachRecord {
+    const existing = materializeById(this.ledgers.outreach.readAll()).find(
+      (r) => r.id === outreachId,
+    );
+    if (!existing) throw new Error(`Outreach record "${outreachId}" not found.`);
+    const now = input.now ?? new Date();
+    const elapsedSecondsSinceSend = existing.sentAt
+      ? (now.getTime() - new Date(existing.sentAt).getTime()) / 1000
+      : undefined;
+    const kind = classifyOpenEvent({
+      userAgent: input.userAgent,
+      ip: input.ip,
+      senderIps: input.senderIps,
+      elapsedSecondsSinceSend,
+    });
+    const updated: OutreachRecord = {
+      ...existing,
+      openEvents: [
+        ...(existing.openEvents ?? []),
+        { at: now.toISOString(), kind, userAgent: input.userAgent, note: input.note },
+      ],
+    };
+    this.ledgers.outreach.append(updated);
+    return updated;
+  }
+
+  async syncReplies(): Promise<{
+    matchedReplies: OutreachRecord[];
+    optedOut: OutreachRecord[];
+    scanned: number;
+  }> {
     if (!this.adapter?.listRecentReplies) {
-      return { matchedReplies: [], scanned: 0 };
+      return { matchedReplies: [], optedOut: [], scanned: 0 };
     }
     const replies = await this.adapter.listRecentReplies();
     const sentRecords = materializeById(this.ledgers.outreach.readAll()).filter(
-      (r) => r.status === 'sent' || r.status === 'followup_due',
+      (r) => r.status === 'sent' || r.status === 'followup_due' || r.status === 'paused',
     );
     const byRecipient = new Map<string, OutreachRecord>();
     for (const r of sentRecords) {
@@ -796,21 +1122,26 @@ export class EmailConnector implements VerifiableConnector {
     }
 
     const matchedReplies: OutreachRecord[] = [];
+    const optedOut: OutreachRecord[] = [];
     for (const reply of replies) {
       const rec = byRecipient.get(reply.fromEmail.toLowerCase());
       if (!rec) continue;
       if (rec.repliedAt && rec.repliedAt >= reply.receivedAt) continue;
 
+      const optOut = isOptOutReply(`${reply.subject} ${reply.snippet}`);
       const updated: OutreachRecord = {
         ...rec,
-        status: 'replied',
+        status: optOut ? 'opted_out' : 'replied',
         repliedAt: reply.receivedAt,
         replySnippet: reply.snippet.slice(0, 240),
+        unsubscribedAt: optOut ? new Date().toISOString() : rec.unsubscribedAt,
+        nextFollowupAt: undefined,
       };
       this.ledgers.outreach.append(updated);
       matchedReplies.push(updated);
+      if (optOut) optedOut.push(updated);
     }
 
-    return { matchedReplies, scanned: replies.length };
+    return { matchedReplies, optedOut, scanned: replies.length };
   }
 }

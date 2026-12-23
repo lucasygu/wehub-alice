@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { AlicePaths, AlicePolicy } from '../config.js';
+import type { ColdEmailLintResult } from './cold-email-lint.js';
 import type { DedupeCheckResult } from './dedupe-gate.js';
 import type { DisclosureCheckResult } from './disclosure-gate.js';
 import type { FactCheckResult } from './fact-check.js';
@@ -35,6 +36,7 @@ export interface ApprovalItem {
     disclosure: DisclosureCheckResult;
     factCheck?: FactCheckResult;
     dedupe?: DedupeCheckResult;
+    coldEmailLint?: ColdEmailLintResult;
   };
   status: ApprovalStatus;
   createdAt: string;
@@ -77,6 +79,13 @@ export class ApprovalQueue {
     }
     if (input.checks.dedupe && !input.checks.dedupe.passed) {
       throw new Error(`Dedupe/quota gate blocked draft: ${input.checks.dedupe.reason}`);
+    }
+    if (input.checks.coldEmailLint && !input.checks.coldEmailLint.passed) {
+      const reasons = input.checks.coldEmailLint.findings
+        .filter((f) => f.severity === 'block')
+        .map((f) => f.message)
+        .join('; ');
+      throw new Error(`Cold-email lint gate blocked draft: ${reasons}`);
     }
 
     const now = input.now ?? new Date();
