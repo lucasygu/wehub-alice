@@ -297,11 +297,13 @@ export class CalendarConnector implements VerifiableConnector {
 
     if (cal.provider === 'calcom' && this.secrets.calcomApiKey && cal.eventTypeId) {
       const to = new Date(from.getTime() + daysAhead * 24 * 60 * 60_000);
-      const url = `https://api.cal.com/v2/slots/available?eventTypeId=${encodeURIComponent(
+      const tz = this.policy.profile.timezone || 'America/Toronto';
+      // Cal.com v2 `/v2/slots` with `cal-api-version: 2024-09-04` returns Google-conflict-checked slots
+      const url = `https://api.cal.com/v2/slots?eventTypeId=${encodeURIComponent(
         cal.eventTypeId,
-      )}&startTime=${encodeURIComponent(from.toISOString())}&endTime=${encodeURIComponent(
+      )}&start=${encodeURIComponent(from.toISOString())}&end=${encodeURIComponent(
         to.toISOString(),
-      )}`;
+      )}&timeZone=${encodeURIComponent(tz)}`;
       const res = await this.fetchImpl(url, {
         headers: {
           Authorization: `Bearer ${this.secrets.calcomApiKey}`,
@@ -310,15 +312,27 @@ export class CalendarConnector implements VerifiableConnector {
       });
       if (res.ok) {
         const json = (await res.json()) as {
-          data?: { slots?: Record<string, Array<{ time: string }>> };
+          data?: Record<string, Array<{ start?: string; time?: string }>> & {
+            slots?: Record<string, Array<{ start?: string; time?: string }>>;
+          };
         };
-        const tz = this.policy.profile.timezone || 'America/Toronto';
+        const buckets = (json.data?.slots ?? json.data ?? {}) as Record<
+          string,
+          Array<{ start?: string; time?: string }>
+        >;
         const durationMs = cal.slotDurationMinutes * 60_000;
         const flat: ProposedSlot[] = [];
-        for (const daySlots of Object.values(json.data?.slots ?? {})) {
+        for (const daySlots of Object.values(buckets)) {
+          if (!Array.isArray(daySlots)) continue;
           for (const entry of daySlots) {
             if (flat.length >= count) break;
-            const start = new Date(entry.time);
+            const rawTime = entry.start ?? entry.time;
+            if (!rawTime) continue;
+            const start = new Date(rawTime);
+            // Spread proposed slots by at least 2 hours so the recipient gets varied options
+            if (flat.some((s) => Math.abs(new Date(s.startIso).getTime() - start.getTime()) < 2 * 60 * 60_000)) {
+              continue;
+            }
             const end = new Date(start.getTime() + durationMs);
             flat.push({
               startIso: start.toISOString(),

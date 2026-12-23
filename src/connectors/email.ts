@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import nodemailer from 'nodemailer';
 import type { AlicePaths, AlicePolicy, AliceSecrets } from '../config.js';
 import { ApprovalQueue, type ApprovalItem } from '../core/approval.js';
@@ -16,6 +18,14 @@ import {
   type VerifiableConnector,
 } from '../core/verify.js';
 import { buildPublicContextBundle } from '../core/workspace.js';
+
+const execFileAsync = promisify(execFile);
+
+function parseCliJson<T>(raw: string): T {
+  const start = raw.indexOf('{');
+  if (start < 0) throw new Error(`Expected JSON output, got: ${raw.slice(0, 120)}`);
+  return JSON.parse(raw.slice(start)) as T;
+}
 
 export interface SendRawEmailInput {
   to: string;
@@ -155,6 +165,120 @@ export class GmailRestAdapter implements EmailTransportAdapter {
         snippet?: string;
         payload?: { headers?: Array<{ name: string; value: string }> };
       };
+      const hdr = (name: string) =>
+        msg.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
+      const fromRaw = hdr('From');
+      const emailMatch = fromRaw.match(/<([^>]+)>/) ?? fromRaw.match(/([^\s<>]+@[^\s<>]+)/);
+      if (!emailMatch) continue;
+      out.push({
+        externalMessageId: msg.id,
+        fromEmail: emailMatch[1].toLowerCase(),
+        subject: hdr('Subject'),
+        snippet: msg.snippet ?? '',
+        receivedAt: hdr('Date') ? new Date(hdr('Date')).toISOString() : new Date().toISOString(),
+      });
+    }
+    return out;
+  }
+}
+
+/**
+ * Uses the user's locally authenticated `gws` (Google Workspace CLI) with automatic
+ * OAuth refresh — zero manually-pasted expiring access tokens!
+ */
+export class GwsGmailAdapter implements EmailTransportAdapter {
+  readonly provider = 'gmail' as const;
+  private readonly fromHeader: string;
+
+  constructor(opts: { fromHeader: string }) {
+    this.fromHeader = opts.fromHeader;
+  }
+
+  private async runGws<T>(args: string[]): Promise<T> {
+    const { stdout } = await execFileAsync('gws', args, {
+      timeout: 15_000,
+      maxBuffer: 5 * 1024 * 1024,
+    });
+    return parseCliJson<T>(String(stdout));
+  }
+
+  async verifyConnection(): Promise<{ ok: boolean; identity?: string; detail: string }> {
+    try {
+      const data = await this.runGws<{ emailAddress?: string; messagesTotal?: number }>([
+        'gmail',
+        'users',
+        'getProfile',
+        '--params',
+        JSON.stringify({ userId: 'me' }),
+      ]);
+      if (!data.emailAddress) {
+        return { ok: false, detail: 'gws gmail profile returned no emailAddress.' };
+      }
+      return {
+        ok: true,
+        identity: data.emailAddress,
+        detail: `Authenticated Gmail via local gws CLI as ${data.emailAddress} (${data.messagesTotal ?? 0} total messages).`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        detail: `gws Gmail check failed: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  async send(input: SendRawEmailInput): Promise<SendRawEmailResult> {
+    const raw = encodeBase64Url(buildRfc2822(this.fromHeader, input));
+    const json = await this.runGws<{ id?: string }>([
+      'gmail',
+      'users',
+      'messages',
+      'send',
+      '--params',
+      JSON.stringify({ userId: 'me' }),
+      '--json',
+      JSON.stringify({ raw }),
+    ]);
+    return {
+      messageId: json.id ?? `gmail_${crypto.randomUUID()}`,
+      provider: 'gmail',
+      sentAt: new Date().toISOString(),
+    };
+  }
+
+  async listRecentReplies(sinceIso?: string): Promise<EmailReplySummary[]> {
+    const q = sinceIso
+      ? `in:inbox after:${Math.floor(new Date(sinceIso).getTime() / 1000)}`
+      : 'in:inbox newer_than:7d';
+    const listJson = await this.runGws<{ messages?: Array<{ id: string }> }>([
+      'gmail',
+      'users',
+      'messages',
+      'list',
+      '--params',
+      JSON.stringify({ userId: 'me', maxResults: 15, q }),
+    ]).catch(() => ({ messages: [] }));
+
+    const out: EmailReplySummary[] = [];
+    for (const ref of (listJson.messages ?? []).slice(0, 10)) {
+      const msg = await this.runGws<{
+        id: string;
+        snippet?: string;
+        payload?: { headers?: Array<{ name: string; value: string }> };
+      }>([
+        'gmail',
+        'users',
+        'messages',
+        'get',
+        '--params',
+        JSON.stringify({
+          userId: 'me',
+          id: ref.id,
+          format: 'metadata',
+          metadataHeaders: ['From', 'Subject', 'Date'],
+        }),
+      ]).catch(() => null);
+      if (!msg) continue;
       const hdr = (name: string) =>
         msg.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
       const fromRaw = hdr('From');
@@ -372,12 +496,18 @@ export class EmailConnector implements VerifiableConnector {
     const fromEmail = p.fromEmail || this.policy.profile.email;
     const fromHeader = p.fromName ? `${p.fromName} <${fromEmail}>` : fromEmail;
 
-    if (p.provider === 'gmail' && this.secrets.gmailAccessToken) {
-      return new GmailRestAdapter({
-        accessToken: this.secrets.gmailAccessToken,
-        fromHeader,
-        fetchImpl,
-      });
+    if (p.provider === 'gmail') {
+      if (this.secrets.gmailAccessToken) {
+        return new GmailRestAdapter({
+          accessToken: this.secrets.gmailAccessToken,
+          fromHeader,
+          fetchImpl,
+        });
+      }
+      // Zero-friction local fallback: use authenticated `gws` CLI (auto-refreshes OAuth!)
+      if (!fetchImpl) {
+        return new GwsGmailAdapter({ fromHeader: fromHeader || 'me' });
+      }
     }
     if (p.provider === 'lark' && this.secrets.larkUserAccessToken) {
       return new LarkMailAdapter({

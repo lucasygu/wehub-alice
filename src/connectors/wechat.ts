@@ -71,11 +71,25 @@ export class WeChatConnector implements VerifiableConnector {
       return [dir];
     }
     if (!stat.isDirectory()) return [];
-    return fs
-      .readdirSync(dir)
-      .filter((f) => /\.(db|sqlite|sqlite3)$/i.test(f))
-      .sort()
-      .map((f) => path.join(dir, f));
+    const found: string[] = [];
+    const skipNames = /(_fts\.db|media_\d+\.db|message_resource\.db|head_image\.db|hardlink\.db|third_app_icon\.db)$/i;
+    const walk = (cur: string, depth: number) => {
+      for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+        const full = path.join(cur, entry.name);
+        if (entry.isDirectory() && depth < 2) {
+          walk(full, depth + 1);
+        } else if (entry.isFile() && /\.(db|sqlite|sqlite3)$/i.test(entry.name) && !skipNames.test(entry.name)) {
+          found.push(full);
+        }
+      }
+    };
+    walk(dir, 0);
+    // Prioritize message_*.db files first so searches hit chat tables immediately
+    return found.sort((a, b) => {
+      const aMsg = /^message_\d+\.db$/i.test(path.basename(a)) ? 0 : 1;
+      const bMsg = /^message_\d+\.db$/i.test(path.basename(b)) ? 0 : 1;
+      return aMsg !== bMsg ? aMsg - bMsg : a.localeCompare(b);
+    });
   }
 
   async doctor(): Promise<ConnectorDoctorResult> {
@@ -138,7 +152,7 @@ export class WeChatConnector implements VerifiableConnector {
         '-readonly',
         '-json',
         dbFile,
-        "SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'Chat_%' OR name LIKE 'message%' OR name = 'messages');",
+        "SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'Msg_%' OR name LIKE 'Chat_%' OR name LIKE 'message%' OR name = 'messages');",
       ]).catch(() => ({ stdout: '[]', stderr: '' }));
 
       const tables = (JSON.parse(tablesOut || '[]') as Array<{ name?: string }>)
@@ -165,7 +179,7 @@ export class WeChatConnector implements VerifiableConnector {
           cols.has(c),
         );
         if (!contentCol) continue;
-        const senderCol = ['sender', 'from_user', 'talker', 'mes_local_id'].find((c) =>
+        const senderCol = ['real_sender_id', 'sender', 'from_user', 'talker', 'mes_local_id'].find((c) =>
           cols.has(c),
         );
         const timeCol = ['create_time', 'timestamp', 'mes_create_time', 'created_at'].find((c) =>
@@ -178,7 +192,7 @@ export class WeChatConnector implements VerifiableConnector {
             ${contentCol} AS content,
             ${timeCol ? `${timeCol}` : '0'} AS ts
           FROM ${table}
-          WHERE ${contentCol} LIKE ${sqlLike(q)}
+          WHERE typeof(${contentCol}) = 'text' AND ${contentCol} LIKE ${sqlLike(q)}
           ORDER BY ${timeCol ?? 'rowid'} DESC
           LIMIT ${remaining};
         `;
