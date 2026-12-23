@@ -623,7 +623,7 @@ export class EmailConnector implements VerifiableConnector {
         'disabled',
         'Email outreach connector is disabled (outreach.provider = none).',
         {},
-        'Configure outreach.provider (gmail | lark | smtp) in policy.yaml and save credentials in secrets.json.',
+        'Run `alice auth smtp --preset gmail`, `alice auth google`, or `alice auth lark` to connect email.',
       );
     }
 

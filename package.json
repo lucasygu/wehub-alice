@@ -16,6 +16,8 @@
   "files": [
     "bin/",
     "dist/",
+    "playbooks/",
+    "scripts/",
     "SKILL.md",
     "README.md",
     "LICENSE"
@@ -28,7 +30,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "alice": "tsx src/cli.ts"
+    "alice": "tsx src/cli.ts",
+    "setup": "node ./bin/alice.js setup"
   },
   "dependencies": {
     "nodemailer": "^6.10.0",

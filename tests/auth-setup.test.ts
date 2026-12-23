@@ -220,7 +220,7 @@ describe('Self-Contained Alice Auth & Setup (Zero External CLIs)', () => {
     const refreshedUserTok = await larkProvider.getUserAccessToken(true);
     expect(refreshedUserTok).toBe('u-lark-fresh');
 
-    // Non-interactive onboarding wizard updates profile.md & policy.yaml cleanly
+    // Non-interactive onboarding wizard updates profile.md, mandates.md & policy.yaml cleanly
     const setupRes = await runAliceSetup({
       paths,
       nonInteractive: true,
@@ -229,11 +229,27 @@ describe('Self-Contained Alice Auth & Setup (Zero External CLIs)', () => {
       company: 'GridLab',
       email: 'alex@example.com',
       timezone: 'America/Toronto',
+      mailingAddress: '100 King St W, Toronto',
+      jurisdiction: 'CA',
+      mandateSummary: 'Sourcing 60Hz gas turbines for 2028 delivery in Alberta.',
       enableLinkedin: true,
+      linkedinTier: 'free',
     });
     expect(setupRes.profile.displayName).toBe('Alex Chen');
     expect(fs.readFileSync(setupRes.profilePath, 'utf8')).toContain('Alex Chen');
+    expect(fs.readFileSync(setupRes.mandatesPath, 'utf8')).toContain('60Hz gas turbines');
     expect(setupRes.linkedinEnabled).toBe(true);
+    expect(setupRes.linkedinTier).toBe('free');
+
+    // Re-running setup must preserve user's custom profile.md edits!
+    fs.appendFileSync(setupRes.profilePath, '\n## Custom Notes\nKeep this section.\n', 'utf8');
+    const rerunRes = await runAliceSetup({
+      paths,
+      nonInteractive: true,
+      displayName: 'Alex Chen',
+    });
+    expect(rerunRes.profilePreserved).toBe(true);
+    expect(fs.readFileSync(rerunRes.profilePath, 'utf8')).toContain('Keep this section.');
 
     // getAuthStatus must NEVER expose raw secret values!
     const statusJson = JSON.stringify(getAuthStatus(paths));

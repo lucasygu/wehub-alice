@@ -211,13 +211,18 @@ export async function runCli(argv: string[]): Promise<void> {
     const res = await runAliceSetup({
       paths,
       nonInteractive,
+      forceProfile: flagBool(flags, 'force-profile'),
       displayName: flagStr(flags, 'name'),
       role: flagStr(flags, 'role'),
       company: flagStr(flags, 'company'),
       email: flagStr(flags, 'email'),
       timezone: flagStr(flags, 'timezone'),
+      mailingAddress: flagStr(flags, 'mailing-address'),
+      jurisdiction: flagStr(flags, 'jurisdiction') as OutreachJurisdiction | undefined,
+      mandateSummary: flagStr(flags, 'mandate'),
       bobRail: railFlag === 'email' ? 'email' : railFlag === 'imessage' ? 'imessage' : undefined,
       enableLinkedin: flags['enable-linkedin'] !== undefined ? flagBool(flags, 'enable-linkedin') : undefined,
+      linkedinTier: flagStr(flags, 'linkedin-tier') === 'free' ? 'free' : flagStr(flags, 'linkedin-tier') === 'premium' ? 'premium' : undefined,
       wechatDbDir: flagStr(flags, 'wechat-db-dir'),
     });
     if (asJson) {
@@ -448,11 +453,40 @@ export async function runCli(argv: string[]): Promise<void> {
     const results = await Promise.all(
       selected.map((c) => (c.name === 'email' ? rt.email.doctor({ sendSelfTest }) : c.doctor())),
     );
-    printOutput({ ok: true, workspace: rt.paths.rootDir, checks: results }, asJson, () => {
+
+    // Check workspace profile/mandates & installed AI harness skills on full `alice doctor`
+    const setupWarnings: string[] = [];
+    if (!filter) {
+      const profPath = path.join(rt.paths.publicDir, 'profile.md');
+      const mandPath = path.join(rt.paths.publicDir, 'mandates.md');
+      if (!fs.existsSync(profPath) || fs.readFileSync(profPath, 'utf8').includes('- Name:\n')) {
+        setupWarnings.push(`public/profile.md is still a placeholder — run \`alice setup\` or edit ${profPath}.`);
+      }
+      if (!fs.existsSync(mandPath) || fs.readFileSync(mandPath, 'utf8').includes('- Summary:\n')) {
+        setupWarnings.push(`public/mandates.md is still empty — add your active mandate in ${mandPath} so Alice knows what to tell Bob.`);
+      }
+      const home = os.homedir();
+      const anySkillInstalled = [
+        path.join(home, '.claude', 'skills', 'alice', 'SKILL.md'),
+        path.join(home, '.codex', 'skills', 'alice', 'SKILL.md'),
+        path.join(home, '.cursor', 'skills', 'alice', 'SKILL.md'),
+        path.join(home, '.gemini', 'config', 'skills', 'alice', 'SKILL.md'),
+        path.join(home, '.agents', 'skills', 'alice', 'SKILL.md'),
+      ].some((p) => fs.existsSync(p));
+      if (!anySkillInstalled) {
+        setupWarnings.push('Alice SKILL.md + playbooks/ are not installed in your AI harness yet — run `alice install-skill --target all`.');
+      }
+    }
+
+    printOutput({ ok: true, workspace: rt.paths.rootDir, checks: results, setupWarnings }, asJson, () => {
       for (const r of results) {
         const icon = r.state === 'ok' ? 'OK' : r.state === 'disabled' ? 'OFF' : 'ERR';
         console.log(`[${icon}] ${r.connector}: ${r.summary}`);
         if (r.nextStep) console.log(`      -> ${r.nextStep}`);
+      }
+      if (setupWarnings.length > 0) {
+        console.log('\nSetup tips:');
+        for (const w of setupWarnings) console.log(`  ! ${w}`);
       }
     });
     return;

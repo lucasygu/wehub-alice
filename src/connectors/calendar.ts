@@ -177,7 +177,7 @@ export class CalendarConnector implements VerifiableConnector {
         'disabled',
         'Calendar connector is disabled (calendar.provider = none); offline working-hours slot proposals still work.',
         { bookingUrl: this.policy.calendar.bookingUrl || null },
-        'Set calendar.provider to google or calcom in policy.yaml and add credentials in secrets.json.',
+        'Run `alice auth calcom --stdin` or `alice auth google --enable-calendar` to connect live availability.',
       );
     }
 

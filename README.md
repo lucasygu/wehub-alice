@@ -1,74 +1,170 @@
 # Alice (`@wehub/alice`)
 
-**Open-source, harness-agnostic local personal assistant & outreach toolkit** with strict **zero-backend coupling** to [Bob](https://bob.push.computer).
+**Open-source, harness-agnostic local personal assistant & B2B outreach toolkit** with strict **zero-backend isolation** from [Bob](https://bob.push.computer).
 
-Alice runs 100% locally on your own computer. It plugs into **Claude Code, Codex, Cursor, OpenCode, Hermes, or Push** via a single `SKILL.md` + `alice` CLI, and ships an optional lightweight loopback daemon (`127.0.0.1:4242`) with cron scheduling and a visible 3-way `User + Alice + Bob` MessageGateway.
+Alice runs **100% locally on your own computer**. It represents **you** inside your own iMessage DM with Bob (`+14155947399`), manages its own credentials locally (`~/.alice/secrets.json`, mode `0600` — **zero external CLIs required**), and plugs into **Claude Code, Codex, Cursor, Antigravity/Gemini, OpenCode, or Push** via a single `SKILL.md` + `playbooks/` + `alice` CLI.
+
+---
+
+## 5-Minute Setup Guide (Fresh Mac / Teammate Onboarding)
+
+### Prerequisites
+- **Node.js 22+** (`node -v` — install via `brew install node@22` or `nvm install 22`)
+- **macOS Messages.app** signed in to iMessage (for talking to Bob in your own DM; Linux/Windows users can use the Email rail)
+- `pnpm` or `npm` (the installer supports both automatically)
+
+---
+
+### Step 1: Clone & One-Command Install
+*(Private repo: make sure your GitHub account has collaborator access to `lucasygu/wehub-alice` and is signed in via `gh auth login` or SSH.)*
+```bash
+git clone https://github.com/lucasygu/wehub-alice.git
+cd wehub-alice
+./scripts/install.sh
+```
+What `./scripts/install.sh` does automatically:
+1. Checks Node 22+, installs dependencies (`pnpm` or `npm`), and builds `dist/`.
+2. Links `~/.local/bin/alice` onto your `PATH` (and tells you the exact shell export line if `~/.local/bin` isn't in `PATH` yet).
+3. Installs `SKILL.md` + all 3 field playbooks (`playbooks/cold-email.md`, `linkedin.md`, `sourcing.md`) into Claude Code, Codex, Cursor, Gemini/Antigravity, and Agents.
+4. Launches the interactive `alice setup` wizard.
+
+*(Prefer to run setup later? Pass `./scripts/install.sh --no-setup`.)*
+
+---
+
+### Step 2: Run `alice setup` (Interactive Onboarding)
+The wizard sets up your local workspace (`~/.alice/workspace/`) without needing any pre-installed external CLIs:
+- **Profile & Mandate:** Your name, role, company, email, timezone, physical mailing address (for CASL/CAN-SPAM compliance), primary outreach jurisdiction (`US | CA | AU | EU`), and a one-sentence active mandate saved into `public/profile.md` and `public/mandates.md`.
+- **Two-Zone Context Boundary:**
+  - `~/.alice/workspace/public/` — Outward-safe bio, capabilities, standing mandates, and learned ICP rules. Only `public/` may feed messages to Bob or prospects.
+  - `~/.alice/workspace/private/` — NDA client lists, pricing floors, raw call notes, and WeChat captures. **Hard-blocked** from ever leaving your machine.
+- **Bob Rail:** Defaults to macOS iMessage (`+14155947399`) on Mac, or Email (`bob@push.computer`) elsewhere.
+- **Optional Tools:** Connect Email, Calendar, LinkedIn human-gated drafts (`free` vs `premium` tier), and opt-in local WeChat search.
+
+*(Re-running `alice setup` later preserves any manual edits you already made to `public/profile.md` and `public/mandates.md`.)*
+
+---
+
+### Step 3: Grant macOS Permissions for iMessage (Mac Users — 1 Minute)
+To let Alice read Bob's replies and send **your explicitly approved** replies inside your own iMessage DM with Bob:
+1. **Open Messages.app** and make sure you are signed in to iMessage. *(Tip: send a quick `"Hi Bob"` to **`+14155947399`** once if you have never messaged Bob before.)*
+2. **Full Disk Access (to read replies from `~/Library/Messages/chat.db`):**
+   - Open **System Settings → Privacy & Security → Full Disk Access**
+   - Toggle ON your terminal / IDE app (e.g., `Terminal`, `iTerm`, `Warp`, `Cursor`, or `Push`), then restart that terminal.
+3. **Automation (to send approved messages via `Messages.app`):**
+   - The first time you run `alice doctor imessage`, macOS prompts **"Allow <App> to control Messages?"** → click **Allow** (or check **System Settings → Privacy & Security → Automation**).
+4. **Verify both READ and SEND readiness:**
+   ```bash
+   alice doctor imessage
+   ```
+   Expected output:
+   `[OK] imessage: macOS Messages database readable (... messages indexed) & Messages.app Automation ready.`
+
+---
+
+### Step 4: Connect Your Own Tools (Self-Contained Auth — Pick Only What You Need)
+All credentials are stored locally in `~/.alice/secrets.json` (mode `0600`) and auto-refreshed by Alice. Check status anytime with `alice auth status` (redacted, never prints raw keys).
+
+#### A. Email Outreach (Choose 1)
+- **Option 1 — Fastest (1 min, Gmail App Password / Outlook / Lark Mail / Fastmail):**
+  ```bash
+  # For Gmail: create a 16-char App Password at https://myaccount.google.com/apppasswords
+  echo "your-app-password" | alice auth smtp --preset gmail --user you@company.com --stdin
+  # Also supports presets: outlook | lark | feishu | fastmail | zoho
+  ```
+- **Option 2 — Full Native Google OAuth (Gmail + Google Calendar with auto-refresh):**
+  1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), enable **Gmail API** + **Google Calendar API**.
+  2. Create **OAuth Client ID → Desktop app** and download `client_secret.json`.
+  3. Run:
+     ```bash
+     alice auth google --credentials /path/to/client_secret.json --enable-calendar
+     ```
+- **Option 3 — Lark Open API (Lark Mail + Lark Bitable Sync + Mode 2 Room):**
+  ```bash
+  echo "your-lark-app-secret" | alice auth lark --app-id cli_xxx --domain lark --stdin
+  ```
+- **Check DNS Deliverability Before Cold Emailing:**
+  ```bash
+  alice email check-dns yourcompany.com
+  ```
+  Verifies MX, SPF, aligned DKIM, and DMARC so your cold emails don't land in Outlook/M365 spam.
+
+#### B. Calendar Scheduling ("Jarvis" Slots)
+- **Cal.com (auto-discovers your username, event type & booking URL):**
+  ```bash
+  # Create key at https://app.cal.com/settings/developer/api-keys
+  echo "cal_live_xxx" | alice auth calcom --stdin
+  ```
+- **Google Calendar:** Already configured if you ran `alice auth google --enable-calendar`.
+- **Offline fallback:** Works out-of-the-box using your `workStartHour` / `workEndHour` in `policy.yaml`.
+
+#### C. Email Verification & Sourcing Providers (Optional)
+- Built-in free DNS MX + disposable + PR/media inbox check works with **zero keys**.
+- Optional pluggable keys:
+  ```bash
+  echo "key" | alice auth verify --provider zerobounce|neverbounce|hunter|clay --stdin
+  echo "key" | alice auth source --provider coresignal|theirstack|brightdata|clay --stdin
+  ```
+
+---
+
+### Step 5: Verify Everything & Talk to Bob Live!
+```bash
+# 1. Check every connector
+alice doctor
+
+# 2. See what Bob currently knows / any open questions from Bob
+alice bob status
+
+# 3. Draft your first Disclosure-Gated message to Bob (nothing is sent yet!)
+alice bob draft --text "Hey Bob — Alice here representing Jayden. Here is my active mandate: ..."
+
+# 4. Review the preview, then approve to send in your iMessage DM & wait for Bob's reply
+alice approve <ap_id> --wait
+```
+
+You can also just open **Claude Code, Codex, Cursor, or Antigravity** and say:
+> *"Check my status with Bob and draft a reply using my public mandate."*
+Because `./scripts/install.sh` installed `SKILL.md` + `playbooks/`, your AI agent automatically knows Alice's CLI, safety rules, and cold-email/LinkedIn/sourcing playbooks.
+
+---
+
+## Core Daily Commands
+
+| Workflow | Commands |
+| --- | --- |
+| **Talk to Bob (Mode 1 DM)** | `alice bob status` · `alice bob draft --text "..."` · `alice approve <ap_id> --wait` · `alice bob reply-pitch --choice direct\|desk\|decline\|question` · `alice bob history --coalesce` |
+| **Cold Email (4-Gate Protected)** | `alice email check-dns` · `alice outreach add-target ...` · `alice outreach verify --email ...` · `alice outreach lint ...` · `alice outreach draft ... --local-morning` · `alice outreach followup --due` · `alice outreach sync` · `alice outreach report` |
+| **Sourcing, Portals & Feedback** | `alice source web --url ...` · `alice source search --provider theirstack --query ...` · `alice portal add ...` · `alice outreach feedback --company ... --decision reject --reason "..." --rule "..."` |
+| **Offline Excel / Lark Sync** | `alice ledger export --out targets.csv` · `alice ledger import targets.csv` · `alice ledger sync-lark --base-token ... --table-id ... --direction push\|pull` |
+| **LinkedIn Warm Outreach** | `alice linkedin status` · `alice linkedin comment --target ... --text "..."` · `alice linkedin draft --action connect_note\|dm ...` · `alice linkedin withdraw-due` · `alice linkedin mark --id ... --status accepted\|withdrawn` |
+| **Calendar & Opt-In WeChat** | `alice calendar slots --days 7 --count 3` · `alice wechat search --query "..."` · `alice wechat capture --query "..." --slug "..."` |
+| **Mode 2 Daemon (Optional)** | `alice daemon start` (loopback console `http://127.0.0.1:4242` + cron + 3-way room) · `alice daemon install-plist` (macOS background service) |
 
 ---
 
 ## Architecture Principles
 
-1. **Zero Backend Coupling to Bob:** Alice never connects to Bob's Postgres/Supabase database or internal APIs. Every byte shared with Bob travels strictly over **visible, human-approved messages** (your own iMessage thread, Email, or a visible 3-way Lark/Slack/Telegram room).
-2. **Two-Zone Local Context (`public/` vs. `private/`):**
-   - `public/`: Outward-safe company profile, specs, capabilities, and standing mandates.
-   - `private/`: Confidential CRM, NDA lists, pricing floors, raw WeChat captures. Hard-blocked from leaving your machine.
-3. **Acceptance Checks Over Self-Report:**
-   - Every connector implements `alice doctor <name>` returning concrete verification evidence (including native SPF/DKIM/DMARC DNS deliverability alignment checks).
-   - Every outbound email passes **4 deterministic pre-send gates**: **Disclosure Gate** (NDA/private/secret scan), **Fact-With-Source Gate** (requires official `https://` URLs for concrete numbers/dates), **Dedupe, Verification & Multi-Channel Gate** (cooldowns, company staggering, undeliverable/risky blocks, portal/LinkedIn awareness), and **Cold-Email Quality, Compliance & Pre-NDA/Partner-CC Linter** (word count, subject hygiene, CASL/CAN-SPAM/AU Spam Act, pre-NDA pricing lock, and clean-thread partner-CC guard), followed by the **Human Approval Queue** (`ap_xxxx`).
-4. **Bundled Field Playbooks (`playbooks/`):** Installed alongside `SKILL.md` into Claude Code, Codex, Cursor, Gemini, and Agents (`cold-email.md`, `linkedin.md`, `sourcing.md`).
-5. **Zero Push Dependency:** Runs standalone anywhere on Node 22+; an optional `gateway:push` bridge activates only if `push` is installed and explicitly enabled.
+1. **Zero Backend Coupling to Bob:** Alice never connects to Bob's Postgres/Supabase database or internal APIs. Every byte shared with Bob travels strictly over **visible, human-approved messages** in your own DM thread or Email.
+2. **Two-Zone Local Context (`public/` vs. `private/`):** `private/` files, NDA terms (`private/nda-terms.txt`), pricing floors, and raw credentials are hard-blocked by the Disclosure Gate.
+3. **Four Deterministic Pre-Send Gates + Bundled Field Playbooks:**
+   - **Disclosure Gate** (private-zone, NDA canary, secret scan, zero third-party emails in Bob messages)
+   - **Fact-With-Source Gate** (numeric/date claims in cold outreach require verifiable `https://` `--source-url`)
+   - **Dedupe, Verification & Multi-Channel Gate** (cooldowns, opt-outs, hard-block on `undeliverable`/`risky`/excluded targets, company staggering, portal/LinkedIn awareness)
+   - **Cold-Email Quality, Compliance & Pre-NDA/Partner-CC Linter** (word count, memo subject, anti-cliché, CASL/CAN-SPAM/AU Spam Act, pre-NDA pricing lock, clean-thread partner-CC guard)
+   - Followed by mandatory **Human Approval (`alice approve <ap_id>`)**.
+4. **Zero Push Dependency:** Runs standalone anywhere on Node 22+; an optional `gateway:push` bridge activates only if explicitly enabled.
 
 ---
 
-## Quickstart
+## Troubleshooting
 
-```bash
-pnpm install
-pnpm build
-
-# Link global `alice` CLI onto your PATH
-ln -sf "$(pwd)/bin/alice.js" ~/.local/bin/alice
-
-# 1. Guided self-contained setup (workspace, profile, email/calendar auth — zero external CLIs needed)
-alice setup
-
-# Or authenticate individual providers directly (all tokens stored in ~/.alice/secrets.json mode 0600 & auto-refreshed):
-alice auth google --credentials /path/to/client_secret.json --enable-calendar   # Gmail + Google Calendar PKCE OAuth
-alice auth smtp --preset gmail --user you@gmail.com --stdin                     # Gmail App Password / Outlook / Lark / Fastmail
-alice auth calcom --stdin                                                       # Auto-discovers Cal.com username & event types
-alice auth lark --app-id cli_xxx --stdin                                        # Auto-refreshes Lark tenant/user tokens
-alice auth status
-
-# 2. Install SKILL.md into Claude Code / Codex / Cursor / Antigravity / Agents
-alice install-skill --target all
-
-# 3. Check connector health
-alice doctor
-
-# 4. Mode 1: Draft a Disclosure-Gated message to Bob (+14155947399)
-alice bob draft --text "Looking for 2027 50MW North America power slots; anonymized pitch first."
-alice approve <ap_id>
-alice bob sync
-
-# 5. Mode 2: Start local loopback console (http://127.0.0.1:4242) + cron + MessageGateway
-alice daemon start
-```
-
----
-
-## Connectors & Gateways Included
-
-| Module | Transport / Protocol | Built-In Guardrails |
-|---|---|---|
-| **Bob Bridge (Mode 1)** | macOS `Messages.app` (`sqlite3 -readonly` + safe argv `osascript`) or Email | Public-only Disclosure Gate, human approval, automatic pitch detection |
-| **MessageGateway (Mode 2)** | **Lark** (Open API / webhook + interactive cards), **Slack** (Socket Mode), **Telegram** (long-polling + inline buttons), **WhatsApp** (Cloud API / bridge), optional **Push** | Works behind NAT (zero public tunnel needed), mirrors Bob replies verbatim into visible room |
-| **Cold Email Outreach** | Gmail REST API, Lark Mail API, or generic SMTP (`nodemailer`) | 4-gate preflight (Disclosure + Fact-Source + Verification/Company-Stagger Dedupe + Cold-Email/CASL/Pre-NDA/Partner-CC Lint), native `email check-dns` (SPF/DKIM/DMARC), same-thread Day 3→7→14 sequences (`outreach followup`), local-morning scheduler, auto-opt-out, proxy-filtered reports (`outreach report`) |
-| **Email Verification & Sourcing** | Native MX/role/media check + ZeroBounce, NeverBounce, Hunter, Clay, Coresignal, TheirStack, Bright Data, public web/conference extractor | Auto-updates target verification status, auto-filters rejected ICP domains, preserves primary `sourceUrl` + `verifiedAt` |
-| **Portals, Feedback & Ledger Sync** | Local JSONL (`portals.jsonl`, `icp-feedback.jsonl`) + RFC 4180 CSV + self-contained Lark Bitable API | Tracks vendor portals & public RFP deadlines, persists human accept/reject ICP rules into `public/icp-rules.md`, merges offline Excel/CSV edits without duplicates |
-| **Calendar ("Jarvis")** | Google Calendar `freeBusy`, Cal.com v2 slots, or offline working-hours | Respects working hours, buffers, timezone, and local confirmed meetings |
-| **LinkedIn** | Human-gated draft mode or user-hosted bridge | Comment-first warm-up (`linkedin comment`), daily + weekly caps, Free (4/mo, 200-char) vs Premium (300-char) note enforcement, 21-day pending invite withdrawal (`linkedin withdraw-due`), same-company collision warnings, quiet-hours guard |
-| **WeChat** | Opt-in local decrypted SQLite reader | Disabled by default; captures strictly to `private/`; human paste only (never auto-sends) |
-| **Local Daemon + Cron** | `node:http` (`127.0.0.1:4242`) + 5-field cron + optional macOS `launchd` plist | Loopback-only web console for approvals, zero telemetry, full JSONL run receipts |
+- **`alice: command not found`:** Add `~/.local/bin` to your shell `PATH`:
+  `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`
+- **`Cannot read ~/Library/Messages/chat.db`:** Enable **Full Disk Access** for your terminal/IDE in **System Settings → Privacy & Security → Full Disk Access** and restart the terminal.
+- **`Messages.app Automation probe failed`:** Open **Messages.app**, verify iMessage is signed in, and allow Automation in **System Settings → Privacy & Security → Automation**.
+- **Cold emails landing in Outlook spam:** Run `alice email check-dns <your-domain>`. Missing DKIM alignment or brand-new lookalike domains trigger Outlook spam filters — add SPF + 2048-bit aligned DKIM + DMARC first, or use a properly authenticated subdomain of an aged company domain.
+- **LinkedIn `Free connect-note cap reached`:** Free LinkedIn accounts cap personalized invites (~4/month, 200 chars). If you have LinkedIn Premium, set `linkedin.accountTier: premium` in `~/.alice/workspace/policy.yaml`.
 
 ---
 
