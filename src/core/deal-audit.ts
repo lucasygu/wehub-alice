@@ -217,7 +217,11 @@ export function auditDealQuote(
       : undefined;
 
   // Risk 1: Ambiguous shorthand currency/unit (e.g. "295U", "695", missing currency)
-  const hasAmbiguousShorthand = Boolean(q.rawText && /\b\d{2,4}\s*u\b|报价\s*["“]?\d{3,4}["”]?(?!\s*(?:万|美元|rmb|usd))/i.test(q.rawText));
+  const hasAmbiguousShorthand = Boolean(
+    q.rawText &&
+      (/\b\d{2,4}\s*u\b/i.test(q.rawText) ||
+        (!q.currency && /报价\s*["“]?\d{3,4}["”]?(?!\s*(?:[+＋]|万|美元|rmb|usd))/i.test(q.rawText))),
+  );
   if (!q.currency || hasAmbiguousShorthand) {
     risks.push({
       code: 'missing_currency_or_unit',
