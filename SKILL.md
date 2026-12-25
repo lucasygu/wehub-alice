@@ -11,10 +11,11 @@ description: >
 
 # Alice — Local Personal Assistant, B2B Outreach Engine & Visible Bob Bridge
 
-Alice runs **100% on the user's own computer** with **zero hidden backend calls** to Bob's cloud database. Works in Claude Code, Codex, Cursor, OpenCode, Hermes, or Push via the `alice` CLI (`--json` mode).
+Alice runs **100% on the user's own computer** with **zero hidden backend calls** to Bob's cloud database. Works in **Claude Code, Codex, Cursor, OpenCode, Gemini, WorkBuddy, Hermes, or Push** via the `alice` CLI (`--json` mode) or `alice install-skill --target workbuddy` / `--dir <custom-path>`.
 
-## Bundled Field Playbooks (Read Before Drafting or Sourcing!)
-Whenever drafting cold emails, warming up LinkedIn prospects, or researching targets, follow the bundled playbooks installed alongside this skill:
+## Bundled Field Playbooks (Read Before Drafting, Sourcing, or Auditing Quotes!)
+Whenever drafting cold emails, warming up LinkedIn prospects, researching targets, or auditing B300/GPU/hardware quotes, follow the bundled playbooks installed alongside this skill:
+- **`playbooks/compute-deals.md`**: Zelim's 6 base fields + 5 matching conditions, all-in unit cost comparison (contract + tech/brokerage fees + tax/currency), MOQ split-batch rules (total contract qty vs first-batch qty), 3-stage delivery separation, 7 inspect/POF/payment flows, batch deduplication, and zero-U-shield local vault privacy boundary.
 - **`playbooks/cold-email.md`**: Single-goal reply craft (50–125 words, plain text, 3–6 word memo subject, verifiable delta opener without over-inferring, yes/no ask + referral escape hatch, engineer-grade accuracy, non-binding wording, locale spelling, Tue–Thu 08:30 local morning timing, Day 3→7→14 same-thread value-add follow-ups, CASL/AU Spam Act/CAN-SPAM compliance, pre-NDA vs post-NDA & clean-thread partner-CC etiquette).
 - **`playbooks/linkedin.md`**: Comment-first warm-up (3–5/day on <48h–7d posts), Free (4 notes/mo, 200 chars) vs Premium (300 chars) limits, 21-day pending invite withdrawal, link-free DM #1, same-company multi-channel downgrade rule, zero automation on principal accounts.
 - **`playbooks/sourcing.md`**: Project-first discovery (Project → Need Signal → Company Role → Decision-Maker → Public Contact Channel), strict A/B/C/Exclude tiering, EPC/Advisor/Owner leverage order, conference/tender sourcing, and feedback-driven ICP memory.
@@ -110,7 +111,29 @@ alice linkedin withdraw-due --json           # Pending invites older than 21 day
 alice linkedin mark --id <li_id> --status accepted|withdrawn --json
 ```
 
-### 6. "Jarvis" Calendar Slots, Opt-In WeChat & Mode 2 Local Daemon
+### 6. Local Verification Vault (1+1>2 Bridge to Bob — Zero Auto-Upload)
+Store itemized verification status & dates strictly on your machine (`~/.alice/vault.json`, mode `0600`). Alice hard-blocks bank U-shields (U盾), online banking credentials, and raw bank account numbers.
+```bash
+alice vault add --type business_license --title "Company Entity" --summary "Active Canadian AI DC developer entity" --jurisdiction CA --json
+alice vault add --type pof_redacted --title "Q1 Liquidity Check" --summary "Redacted POF reviewed for 32-unit initial tranche" --json
+alice vault list --json
+alice vault share-bob --json                # Stages redacted status+dates summary -> requires `alice approve <ap_id>`!
+```
+
+### 7. Standalone Free Deal Quote Auditor & Supply/Demand Lead Tracker (Works Without Bob!)
+```bash
+# Audit any WeChat/Lark GPU or hardware quote against Zelim's 6+5 checklist & 7 trading traps
+alice deal audit --label "Shenzhen Supermicro A" --model B300 --form-factor server_8gpu --ram-tb 4 --qty 256 --split-allowed false --currency RMB --tax-included --contract-price 2100 --tech-fee 70 --broker-fee 180 --contract-qty 32 --json
+alice deal compare --file quotes.json --contract-qty 256 --require-ram-tb 4 --json
+
+# Track WeChat/Xiaohongshu/Lark deal leads with batch deduplication & 48h spot freshness alerts
+alice lead add --side sell --channel wechat --contact "Broker Lin" --model B300 --ram-tb 4 --qty 256 --moq 32 --location Shenzhen --price "2340w RMB all-in" --json
+alice lead list --json
+alice lead stale --hours 48 --json
+alice lead followup <lead_id> --note "Confirmed 32-unit split OK; requested OEM warranty proof" --status qualifying --json
+```
+
+### 8. "Jarvis" Calendar Slots, Opt-In WeChat & Mode 2 Local Daemon
 ```bash
 alice calendar slots --days 7 --count 3 --json
 alice wechat search --query "H200" --json

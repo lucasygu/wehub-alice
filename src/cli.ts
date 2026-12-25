@@ -17,7 +17,29 @@ import { resolveAlicePaths, saveSecrets, type AliceSecrets } from './config.js';
 import { coalesceBobTurns } from './connectors/bob-bridge.js';
 import type { LinkedInActionType } from './connectors/linkedin.js';
 import { runColdEmailLint } from './core/cold-email-lint.js';
+import {
+  auditDealQuote,
+  compareDealQuotes,
+  type BuyerRequirement,
+  type DealQuoteInput,
+} from './core/deal-audit.js';
+import {
+  addDealLead,
+  findStaleDealLeads,
+  listDealLeads,
+  logDealLeadFollowup,
+  type DealLeadChannel,
+  type DealLeadSide,
+  type DealLeadStatus,
+} from './core/deal-leads.js';
 import { checkEmailDomainDns } from './core/dns-check.js';
+import {
+  addVaultEntry,
+  buildBobVerificationCard,
+  loadVault,
+  removeVaultEntry,
+  type VaultItemType,
+} from './core/vault.js';
 import {
   listPortals,
   recordIcpFeedback,
@@ -143,6 +165,16 @@ Commands:
   bob wait [--timeout 45] [--settle 4]                  Wait for Bob's multi-bubble reply & return coalesced turns
   bob sync [--limit 25]                                 Sync visible Bob replies (iMessage + Email) into bob-threads.jsonl
   bob history [--limit 20] [--coalesce]                 Show chronologically sorted Bob thread history
+  vault add --type business_license|po_authority|pof_redacted|historical_contract|oem_auth_letter|warehouse_video --title ... --summary ...
+  vault list                                            Show local-only verification vault items (mode 0600, zero auto-upload)
+  vault remove <vlt_id>                                 Remove a local vault item
+  vault share-bob [--type ...] [--note "..."]           Stage a redacted verification summary for Bob (requires \`alice approve\`)
+  deal audit --label ... [--text "..." | --model B300 --contract-price 2100 --tech-fee 70 --broker-fee 180 --currency RMB ...]
+  deal compare --file <quotes.json> [--contract-qty 32] Compare quotes by ALL-IN unit cost, catch price reversals & MOQ traps
+  lead add --side buy|sell|broker --contact ... [--channel wechat|xhs|lark] [--model B300] [--qty 256] [--moq 32] [--location Shenzhen]
+  lead list [--side buy|sell|broker]                    List local supply/demand deal leads & batch fingerprints
+  lead stale [--hours 48]                               List spot leads needing fresh stock re-confirmation
+  lead followup <lead_id> --note "..." [--status qualifying|verified|invited_bob|stale|closed] [--verify-item ...]
   outreach add-target --company ... --contact ... [--tier A|B|C|exclude] [--jurisdiction CA|AU|US] [--nda none|executed]
   outreach targets                                      List targets
   outreach verify --email <addr> [--provider auto|dns|zerobounce|neverbounce|hunter|clay]
@@ -178,7 +210,7 @@ Commands:
   secret set <key> <value|--stdin>                      Store a local credential in 0600 secrets.json
   daemon start [--host 127.0.0.1] [--port 4242]         Start local loopback console + cron + Mode 2 gateway
   daemon install-plist [--out <path>]                   Generate optional macOS LaunchAgent plist
-  install-skill [--target claude|codex|cursor|gemini|agents|all]  Install Alice SKILL.md + playbooks/ into harnesses`);
+  install-skill [--target claude|codex|cursor|gemini|agents|workbuddy|all] [--dir <path>]  Install SKILL.md + playbooks/`);
 }
 
 export async function runCli(argv: string[]): Promise<void> {
@@ -359,6 +391,7 @@ export async function runCli(argv: string[]): Promise<void> {
 
   if (cmd === 'install-skill') {
     const target = (flagStr(flags, 'target') ?? 'all').toLowerCase();
+    const customDir = flagStr(flags, 'dir');
     const currentDir = path.dirname(fileURLToPath(import.meta.url));
     const skillSource = path.resolve(currentDir, '../SKILL.md');
     const playbooksSourceDir = path.resolve(currentDir, '../playbooks');
@@ -372,17 +405,30 @@ export async function runCli(argv: string[]): Promise<void> {
       cursor: path.join(home, '.cursor', 'skills', 'alice', 'SKILL.md'),
       gemini: path.join(home, '.gemini', 'config', 'skills', 'alice', 'SKILL.md'),
       agents: path.join(home, '.agents', 'skills', 'alice', 'SKILL.md'),
+      workbuddy: path.join(home, '.workbuddy', 'skills', 'alice', 'SKILL.md'),
     };
-    const targets = target === 'all' ? Object.keys(map) : [target];
+    const destinations: string[] = [];
+    if (customDir) {
+      destinations.push(
+        customDir.endsWith('SKILL.md') ? path.resolve(customDir) : path.join(path.resolve(customDir), 'SKILL.md'),
+      );
+    } else {
+      const targets = target === 'all' ? Object.keys(map) : [target];
+      for (const t of targets) {
+        const dest = map[t];
+        if (!dest) {
+          throw new Error(
+            `Unknown install-skill target "${t}". Use claude, codex, cursor, gemini, agents, workbuddy, all, or --dir <path>.`,
+          );
+        }
+        destinations.push(dest);
+      }
+    }
     const installed: string[] = [];
     const playbookFiles = fs.existsSync(playbooksSourceDir)
       ? fs.readdirSync(playbooksSourceDir).filter((f) => f.endsWith('.md'))
       : [];
-    for (const t of targets) {
-      const dest = map[t];
-      if (!dest) {
-        throw new Error(`Unknown install-skill target "${t}". Use claude, codex, cursor, gemini, agents, or all.`);
-      }
+    for (const dest of destinations) {
       const skillDir = path.dirname(dest);
       fs.mkdirSync(skillDir, { recursive: true });
       fs.copyFileSync(skillSource, dest);
@@ -472,6 +518,7 @@ export async function runCli(argv: string[]): Promise<void> {
         path.join(home, '.cursor', 'skills', 'alice', 'SKILL.md'),
         path.join(home, '.gemini', 'config', 'skills', 'alice', 'SKILL.md'),
         path.join(home, '.agents', 'skills', 'alice', 'SKILL.md'),
+        path.join(home, '.workbuddy', 'skills', 'alice', 'SKILL.md'),
       ].some((p) => fs.existsSync(p));
       if (!anySkillInstalled) {
         setupWarnings.push('Alice SKILL.md + playbooks/ are not installed in your AI harness yet — run `alice install-skill --target all`.');
@@ -1134,6 +1181,285 @@ export async function runCli(argv: string[]): Promise<void> {
     }
     printOutput({ ok: true, approval: approved }, asJson);
     return;
+  }
+
+  if (cmd === 'vault') {
+    if (sub === 'list') {
+      const store = loadVault(rt.paths);
+      printOutput({ ok: true, count: store.entries.length, entries: store.entries }, asJson, () => {
+        if (store.entries.length === 0) {
+          console.log('Local verification vault is empty (0 items; zero data ever uploaded automatically).');
+          return;
+        }
+        for (const e of store.entries) {
+          console.log(`[${e.id}] (${e.type}) ${e.title} — verified ${e.verifiedDate}`);
+          console.log(`  ${e.summary}`);
+        }
+      });
+      return;
+    }
+    if (sub === 'add') {
+      const type = flagStr(flags, 'type') as VaultItemType | undefined;
+      const title = flagStr(flags, 'title');
+      const summary = flagStr(flags, 'summary');
+      if (!type || !title || !summary) {
+        throw new Error(
+          'Usage: alice vault add --type business_license|po_authority|pof_redacted|historical_contract|oem_auth_letter|warehouse_video --title "..." --summary "..." [--verified-date YYYY-MM-DD] [--jurisdiction CA]',
+        );
+      }
+      const res = addVaultEntry(
+        rt.paths,
+        {
+          type,
+          title,
+          summary,
+          verifiedDate: flagStr(flags, 'verified-date'),
+          expiresDate: flagStr(flags, 'expires-date'),
+          jurisdiction: flagStr(flags, 'jurisdiction'),
+          localDocRef: flagStr(flags, 'local-doc'),
+        },
+        rt.policy.disclosure.blocklistTerms,
+      );
+      if (!res.ok) {
+        printOutput(res, asJson, () => {
+          console.error('Vault blocked:');
+          for (const r of res.reasons) console.error(`  - ${r}`);
+        });
+        process.exitCode = 1;
+        return;
+      }
+      printOutput(res, asJson, () => {
+        console.log(`Saved [${res.entry.id}] (${res.entry.type}) to local 0600 vault (${res.vaultPath}).`);
+      });
+      return;
+    }
+    if (sub === 'remove') {
+      const id = positional[2];
+      if (!id) throw new Error('Usage: alice vault remove <vlt_id>');
+      const removed = removeVaultEntry(rt.paths, id);
+      printOutput({ ok: removed, id }, asJson, () => {
+        console.log(removed ? `Removed ${id} from local vault.` : `Vault item ${id} not found.`);
+      });
+      return;
+    }
+    if (sub === 'share-bob') {
+      const store = loadVault(rt.paths);
+      const types = flagList(flags, 'type') as VaultItemType[];
+      const card = buildBobVerificationCard(store.entries, {
+        types: types.length ? types : undefined,
+        contextNote: flagStr(flags, 'note'),
+        blocklistTerms: rt.policy.disclosure.blocklistTerms,
+      });
+      if (!card.ok) {
+        printOutput(card, asJson, () => {
+          console.error('Cannot prepare Bob verification summary:');
+          for (const r of card.reasons) console.error(`  - ${r}`);
+        });
+        process.exitCode = 1;
+        return;
+      }
+      const rail = (flagStr(flags, 'rail') as 'imessage' | 'email' | undefined) ?? rt.policy.bob.defaultRail;
+      const approval = rt.bobBridge.draftMessage({ text: card.text, rail });
+      printOutput({ ok: true, approval, includedVaultIds: card.includedIds }, asJson, () => {
+        console.log(`Staged redacted verification card for Bob (${approval.id}) via ${rail}.`);
+        console.log(`Preview:\n${card.text}`);
+        console.log(`\nReview carefully, then run: alice approve ${approval.id} --wait`);
+      });
+      return;
+    }
+    throw new Error('Usage: alice vault <list|add|remove|share-bob>');
+  }
+
+  if (cmd === 'deal') {
+    const parseBuyerReq = (): BuyerRequirement | undefined => {
+      const contractQty = flagStr(flags, 'contract-qty') ? Number(flagStr(flags, 'contract-qty')) : undefined;
+      const firstBatchQty = flagStr(flags, 'first-batch-qty') ? Number(flagStr(flags, 'first-batch-qty')) : undefined;
+      const requiredSystemMemoryTb = flagStr(flags, 'require-ram-tb') ? Number(flagStr(flags, 'require-ram-tb')) : undefined;
+      const buyerUseCase = flagStr(flags, 'use-case') as BuyerRequirement['buyerUseCase'];
+      if (!contractQty && !firstBatchQty && !requiredSystemMemoryTb && !buyerUseCase) return undefined;
+      return { contractQty, firstBatchQty, requiredSystemMemoryTb, buyerUseCase };
+    };
+
+    if (sub === 'audit') {
+      const label = flagStr(flags, 'label') ?? 'Quote 1';
+      const numOpt = (k: string) => (flagStr(flags, k) !== undefined ? Number(flagStr(flags, k)) : undefined);
+      const quote: DealQuoteInput = {
+        label,
+        rawText: flagStr(flags, 'text'),
+        gpuModel: flagStr(flags, 'model'),
+        formFactor: flagStr(flags, 'form-factor') as DealQuoteInput['formFactor'],
+        serverAttribution: flagStr(flags, 'attribution') as DealQuoteInput['serverAttribution'],
+        hardwareCondition: flagStr(flags, 'condition') as DealQuoteInput['hardwareCondition'],
+        supplyRole: flagStr(flags, 'role') as DealQuoteInput['supplyRole'],
+        supplyStatus: flagStr(flags, 'supply-status') as DealQuoteInput['supplyStatus'],
+        pricingBasis: flagStr(flags, 'pricing-basis') as DealQuoteInput['pricingBasis'],
+        includesWarranty: flags['includes-warranty'] !== undefined ? flagBool(flags, 'includes-warranty') : undefined,
+        oemWarrantyProof: flagStr(flags, 'warranty-proof') as DealQuoteInput['oemWarrantyProof'],
+        systemMemoryTb: numOpt('ram-tb'),
+        availableQty: numOpt('qty'),
+        minOrderQty: numOpt('moq'),
+        splitAllowed:
+          flagStr(flags, 'split-allowed') !== undefined
+            ? flagStr(flags, 'split-allowed') === 'true'
+            : undefined,
+        endUserOnly: flagBool(flags, 'end-user-only') || undefined,
+        currency: flagStr(flags, 'currency') as DealQuoteInput['currency'],
+        taxIncluded: flags['tax-included'] !== undefined ? flagBool(flags, 'tax-included') : undefined,
+        contractUnitPrice: numOpt('contract-price'),
+        techFee: numOpt('tech-fee'),
+        brokerFee: numOpt('broker-fee'),
+        otherFee: numOpt('other-fee'),
+        commissionPayer: flagStr(flags, 'commission-payer') as DealQuoteInput['commissionPayer'],
+        pickupNoticeHours: numOpt('pickup-notice-hours'),
+        tradeFlowOrder: flagStr(flags, 'trade-flow') as DealQuoteInput['tradeFlowOrder'],
+        testLocation: flagStr(flags, 'test-site') as DealQuoteInput['testLocation'],
+        stockLocation: flagStr(flags, 'location'),
+        lastVerifiedAt: flagStr(flags, 'last-verified-at'),
+      };
+      const report = auditDealQuote(quote, parseBuyerReq());
+      printOutput({ ok: report.verdict !== 'mismatch', ...report }, asJson, () => {
+        console.log(`Deal Audit: ${report.label} -> ${report.verdict.toUpperCase()}`);
+        if (report.allInUnitPrice !== undefined) {
+          console.log(
+            `  All-in Unit Price: ${report.allInUnitPrice} ${report.normalized.currency ?? '(currency?)'} (contract ${report.normalized.contractUnitPrice} + extra fees ${report.extraFeeTotal})`,
+          );
+        }
+        if (report.batchFingerprint) console.log(`  Batch Fingerprint: ${report.batchFingerprint}`);
+        if (report.missingBaseFields.length) {
+          console.log(`  Missing Zelim 6 Base Fields (${report.missingBaseFields.length}):`);
+          for (const m of report.missingBaseFields) console.log(`    - ${m}`);
+        }
+        if (report.risks.length) {
+          console.log(`  Risks (${report.risks.length}):`);
+          for (const r of report.risks) console.log(`    [${r.severity.toUpperCase()}] ${r.message}`);
+        }
+        if (report.clarifyingQuestions.length) {
+          console.log('  Recommended Clarifying Questions:');
+          for (const qText of report.clarifyingQuestions) console.log(`    ? ${qText}`);
+        }
+      });
+      return;
+    }
+
+    if (sub === 'compare') {
+      const file = flagStr(flags, 'file');
+      if (!file) {
+        throw new Error('Usage: alice deal compare --file <quotes.json> [--contract-qty 32] [--require-ram-tb 4]');
+      }
+      const quotes = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')) as DealQuoteInput[];
+      if (!Array.isArray(quotes) || quotes.length === 0) {
+        throw new Error('quotes.json must be a non-empty JSON array of DealQuoteInput objects.');
+      }
+      const cmp = compareDealQuotes(quotes, parseBuyerReq());
+      printOutput({ ok: true, ...cmp }, asJson, () => {
+        console.log('=== All-In Unit Cost Ranking ===');
+        for (const row of cmp.rankedByAllInPrice) {
+          console.log(
+            `- ${row.label}: all-in ${row.allInUnitPrice ?? '?'} ${row.currency} (contract ${row.contractUnitPrice ?? '?'} + fees ${row.extraFeeTotal}) [${row.verdict}]`,
+          );
+        }
+        if (cmp.priceReversalAlert) console.log(`\n! ${cmp.priceReversalAlert}`);
+        for (const w of cmp.crossQuoteWarnings) console.log(`! ${w}`);
+      });
+      return;
+    }
+
+    throw new Error('Usage: alice deal <audit|compare>');
+  }
+
+  if (cmd === 'lead') {
+    if (sub === 'add') {
+      const side = (flagStr(flags, 'side') as DealLeadSide | undefined) ?? 'sell';
+      const contactName = flagStr(flags, 'contact');
+      if (!contactName) {
+        throw new Error(
+          'Usage: alice lead add --side buy|sell|broker --contact "..." [--channel wechat|xhs|lark] [--model B300] [--qty 256] [--moq 32] [--ram-tb 4] [--location Shenzhen] [--price "..."] [--note "..."]',
+        );
+      }
+      const res = addDealLead(rt.paths, {
+        side,
+        channel: flagStr(flags, 'channel') as DealLeadChannel | undefined,
+        contactName,
+        company: flagStr(flags, 'company'),
+        vertical: flagStr(flags, 'vertical'),
+        model: flagStr(flags, 'model'),
+        qty: flagStr(flags, 'qty') ? Number(flagStr(flags, 'qty')) : undefined,
+        moq: flagStr(flags, 'moq') ? Number(flagStr(flags, 'moq')) : undefined,
+        splitAllowed:
+          flagStr(flags, 'split-allowed') !== undefined
+            ? flagStr(flags, 'split-allowed') === 'true'
+            : undefined,
+        systemMemoryTb: flagStr(flags, 'ram-tb') ? Number(flagStr(flags, 'ram-tb')) : undefined,
+        location: flagStr(flags, 'location'),
+        allInPriceNote: flagStr(flags, 'price'),
+        verifiedItems: flagList(flags, 'verify-item'),
+        missingChecks: flagList(flags, 'missing'),
+        note: flagStr(flags, 'note'),
+      });
+      printOutput({ ok: true, ...res }, asJson, () => {
+        console.log(
+          `Recorded lead [${res.lead.id}] (${res.lead.side} via ${res.lead.channel}) ${res.lead.contactName}${res.lead.batchFingerprint ? ` · batch=${res.lead.batchFingerprint}` : ''}`,
+        );
+        if (res.duplicateBatchMatches.length > 0) {
+          console.log(
+            `  ! WARNING: ${res.duplicateBatchMatches.length} active lead(s) share batch fingerprint ${res.lead.batchFingerprint} — do NOT double-count inventory!`,
+          );
+        }
+      });
+      return;
+    }
+
+    if (sub === 'list') {
+      const sideFilter = flagStr(flags, 'side');
+      const leads = listDealLeads(rt.paths).filter((l) => !sideFilter || l.side === sideFilter);
+      printOutput({ ok: true, count: leads.length, leads }, asJson, () => {
+        if (leads.length === 0) {
+          console.log('No deal leads tracked yet. Add one with `alice lead add`.');
+          return;
+        }
+        for (const l of leads) {
+          console.log(
+            `[${l.id}] ${l.side.toUpperCase()} (${l.status}) ${l.contactName} via ${l.channel} | ${l.model ?? l.vertical} qty=${l.qty ?? '?'} moq=${l.moq ?? '?'} | verified=${l.verifiedItems.join(',') || 'none'} | lastCheck=${l.lastVerifiedAt.slice(0, 10)}`,
+          );
+        }
+      });
+      return;
+    }
+
+    if (sub === 'stale') {
+      const hours = Number(flagStr(flags, 'hours') ?? 48);
+      const stale = findStaleDealLeads(rt.paths, hours);
+      printOutput({ ok: true, staleHours: hours, count: stale.length, leads: stale }, asJson, () => {
+        console.log(`Stale deal leads (>${hours}h without re-verification): ${stale.length}`);
+        for (const l of stale) {
+          console.log(`- [${l.id}] ${l.contactName} (${l.model ?? l.vertical}, qty=${l.qty ?? '?'}) last verified ${l.lastVerifiedAt}`);
+        }
+      });
+      return;
+    }
+
+    if (sub === 'followup') {
+      const leadId = positional[2];
+      const note = flagStr(flags, 'note');
+      if (!leadId || !note) {
+        throw new Error(
+          'Usage: alice lead followup <lead_id> --note "..." [--next "..."] [--status qualifying|verified|invited_bob|stale|closed] [--verify-item business_license]',
+        );
+      }
+      const updated = logDealLeadFollowup(rt.paths, leadId, {
+        note,
+        nextAction: flagStr(flags, 'next'),
+        status: flagStr(flags, 'status') as DealLeadStatus | undefined,
+        addVerifiedItem: flagStr(flags, 'verify-item'),
+      });
+      if (!updated) throw new Error(`Lead ${leadId} not found.`);
+      printOutput({ ok: true, lead: updated }, asJson, () => {
+        console.log(`Logged follow-up on [${updated.id}] (${updated.status}) — ${updated.followups.length} total log(s).`);
+      });
+      return;
+    }
+
+    throw new Error('Usage: alice lead <add|list|stale|followup>');
   }
 
   if (cmd === 'reject') {

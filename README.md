@@ -2,7 +2,7 @@
 
 **Open-source, harness-agnostic local personal assistant & B2B outreach toolkit** with strict **zero-backend isolation** from [Bob](https://bob.push.computer).
 
-Alice runs **100% locally on your own computer**. It represents **you** inside your own iMessage DM with Bob (`+14155947399`), manages its own credentials locally (`~/.alice/secrets.json`, mode `0600` — **zero external CLIs required**), and plugs into **Claude Code, Codex, Cursor, Antigravity/Gemini, OpenCode, or Push** via a single `SKILL.md` + `playbooks/` + `alice` CLI.
+Alice runs **100% locally on your own computer**. It represents **you** inside your own iMessage DM with Bob (`+14155947399`), manages its own credentials locally (`~/.alice/secrets.json`, mode `0600` — **zero external CLIs required**), and plugs into **Claude Code, Codex, Cursor, Antigravity/Gemini, WorkBuddy, OpenCode, or Push** via a single `SKILL.md` + `playbooks/` + `alice` CLI (or `alice install-skill --dir <custom-path>` for any custom host).
 
 ---
 
@@ -25,7 +25,7 @@ cd wehub-alice
 What `./scripts/install.sh` does automatically:
 1. Checks Node 22+, installs dependencies (`pnpm` or `npm`), and builds `dist/`.
 2. Links `~/.local/bin/alice` onto your `PATH` (and tells you the exact shell export line if `~/.local/bin` isn't in `PATH` yet).
-3. Installs `SKILL.md` + all 3 field playbooks (`playbooks/cold-email.md`, `linkedin.md`, `sourcing.md`) into Claude Code, Codex, Cursor, Gemini/Antigravity, and Agents.
+3. Installs `SKILL.md` + all 4 field playbooks (`playbooks/compute-deals.md`, `cold-email.md`, `linkedin.md`, `sourcing.md`) into Claude Code, Codex, Cursor, Gemini/Antigravity, Agents, and WorkBuddy (`~/.workbuddy/skills/alice/`).
 4. Launches the interactive `alice setup` wizard.
 
 *(Prefer to run setup later? Pass `./scripts/install.sh --no-setup`.)*
