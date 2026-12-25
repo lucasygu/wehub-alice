@@ -23,10 +23,11 @@ cd wehub-alice
 ./scripts/install.sh
 ```
 What `./scripts/install.sh` does automatically:
-1. Checks Node 22+, installs dependencies (`pnpm` or `npm`), and builds `dist/`.
+1. Checks Node 22+, installs dependencies (`pnpm` or `npm`) — including the bundled **`@trycua/cua-driver`** Rust computer-use SDK (macOS/Linux/Windows) — and builds `dist/`.
 2. Links `~/.local/bin/alice` onto your `PATH` (and tells you the exact shell export line if `~/.local/bin` isn't in `PATH` yet).
 3. Installs `SKILL.md` + all 4 field playbooks (`playbooks/compute-deals.md`, `cold-email.md`, `linkedin.md`, `sourcing.md`) into Claude Code, Codex, Cursor, Gemini/Antigravity, Agents, and WorkBuddy (`~/.workbuddy/skills/alice/`).
-4. Launches the interactive `alice setup` wizard.
+4. Installs the optional standalone **`cua-driver`** Rust CLI / MCP binary alongside the bundled SDK (skip with `--no-cua-cli`).
+5. Launches the interactive `alice setup` wizard.
 
 *(Prefer to run setup later? Pass `./scripts/install.sh --no-setup`.)*
 

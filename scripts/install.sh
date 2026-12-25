@@ -48,12 +48,33 @@ case ":$PATH:" in
     ;;
 esac
 
-# 4. Install SKILL.md + playbooks/ into Claude Code, Codex, Cursor, Gemini, Agents
+# 4. Install SKILL.md + playbooks/ into Claude Code, Codex, Cursor, Gemini, Agents, WorkBuddy
 "$HOME/.local/bin/alice" install-skill --target all
 
+# 5. Best-effort install of standalone `cua-driver` Rust CLI / MCP binary alongside the bundled @trycua/cua-driver SDK
+SKIP_CUA_CLI=0
+NO_SETUP=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-cua-cli) SKIP_CUA_CLI=1 ;;
+    --no-setup) NO_SETUP=1 ;;
+  esac
+done
+
+if [ "$SKIP_CUA_CLI" -eq 0 ]; then
+  if command -v cua-driver >/dev/null 2>&1 || [ -x "$HOME/.local/bin/cua-driver" ]; then
+    echo "Standalone cua-driver CLI already present (bundled @trycua/cua-driver SDK is also ready)."
+  else
+    echo "Installing standalone cua-driver CLI (optional MCP/daemon companion to bundled @trycua/cua-driver SDK)..."
+    if ! curl -fsSL https://cua.ai/driver/install.sh | bash -s -- --no-connect --no-test --no-modify-path; then
+      echo "Note: standalone cua-driver CLI download skipped (offline or unavailable). Bundled \`alice cua\` Rust SDK still works out-of-the-box."
+    fi
+  fi
+fi
+
 echo ""
-echo "✓ Alice CLI and skills installed."
-if [ "${1:-}" = "--no-setup" ]; then
+echo "✓ Alice CLI, bundled CUA Driver SDK, and skills installed."
+if [ "$NO_SETUP" -eq 1 ]; then
   echo "Next: run \`alice setup\` to configure your profile, Bob rail, and tools."
   exit 0
 fi

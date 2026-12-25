@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -204,6 +205,15 @@ Commands:
   wechat search --query "..." [--limit 20]              Read-only search of opt-in local WeChat SQLite DBs
   wechat capture --query "..." --slug "..."             Capture WeChat context strictly into private/
   wechat draft --to "..." --text "..."                  Queue strictly human-gated WeChat draft
+  cua doctor                                            Verify bundled @trycua/cua-driver SDK, permissions & CLI
+  cua tools                                             List all bundled Cua Driver computer-use tools
+  cua describe <tool_name>                              Print JSON parameter schema for a Cua Driver tool
+  cua apps                                              List running desktop applications (bundled CUA Driver)
+  cua windows [--app <name>] [--pid <pid>]              List desktop windows with exact bigint window IDs
+  cua call <tool_name> ['<json>'] [--save-images <dir>] Invoke any Cua Driver tool via bundled Rust SDK
+  cua permissions [--request]                           Check/request macOS Accessibility & Screen Recording grants
+  cua exec <args...>                                    Forward directly to standalone cua-driver CLI (if installed)
+  cua install-cli                                       Install optional standalone cua-driver Rust CLI/MCP binary
   approvals [--status pending|approved|executed|rejected]
   approve <ap_id> [--actor "..."]                       Approve and execute (or schedule) an outbound action
   reject <ap_id> [--reason "..."]                       Cancel a pending outbound action
@@ -1460,6 +1470,159 @@ export async function runCli(argv: string[]): Promise<void> {
     }
 
     throw new Error('Usage: alice lead <add|list|stale|followup>');
+  }
+
+  if (cmd === 'cua') {
+    if (sub === 'doctor') {
+      const res = await rt.cua.doctor();
+      printOutput({ ok: res.state === 'ok', ...res }, asJson, () => {
+        const icon = res.state === 'ok' ? 'OK' : res.state === 'disabled' ? 'OFF' : 'ERR';
+        console.log(`[${icon}] cua: ${res.summary}`);
+        if (res.nextStep) console.log(`      -> ${res.nextStep}`);
+      });
+      if (res.state !== 'ok' && res.state !== 'disabled') process.exitCode = 1;
+      return;
+    }
+
+    if (sub === 'permissions') {
+      const perms = await rt.cua.checkPermissions(flagBool(flags, 'request'));
+      printOutput({ ok: perms.ready, ...perms }, asJson, () => {
+        console.log(
+          `CUA Permissions (${perms.platform}): accessibility=${perms.accessibility}, screenRecording=${perms.screenRecording}, ready=${perms.ready}`,
+        );
+      });
+      if (!perms.ready) process.exitCode = 1;
+      return;
+    }
+
+    if (sub === 'tools') {
+      const { driverVersion, tools } = await rt.cua.listTools();
+      printOutput({ ok: true, driverVersion, count: tools.length, tools }, asJson, () => {
+        console.log(`Bundled @trycua/cua-driver v${driverVersion} — ${tools.length} tool(s):`);
+        for (const t of tools) {
+          console.log(`  - ${t.name}${t.description ? `: ${t.description.split('\n')[0].slice(0, 90)}` : ''}`);
+        }
+      });
+      return;
+    }
+
+    if (sub === 'describe') {
+      const toolName = positional[2];
+      if (!toolName) throw new Error('Usage: alice cua describe <tool_name>');
+      const { driverVersion, tools } = await rt.cua.listTools();
+      const found = tools.find((t) => t.name === toolName);
+      if (!found) {
+        throw new Error(`Unknown CUA tool "${toolName}". Run \`alice cua tools\` to list available tools.`);
+      }
+      printOutput({ ok: true, driverVersion, tool: found }, asJson);
+      return;
+    }
+
+    if (sub === 'apps') {
+      const apps = await rt.cua.listApps();
+      printOutput({ ok: true, count: apps.length, apps }, asJson, () => {
+        console.log(`Running apps (${apps.length}):`);
+        for (const a of apps) {
+          console.log(`  [${a.pid}] ${a.name}${a.bundleId ? ` (${a.bundleId})` : ''}`);
+        }
+      });
+      return;
+    }
+
+    if (sub === 'windows') {
+      const app = flagStr(flags, 'app');
+      const pid = flagStr(flags, 'pid') ? Number(flagStr(flags, 'pid')) : undefined;
+      const windows = await rt.cua.listWindows({ app, pid });
+      printOutput({ ok: true, count: windows.length, windows }, asJson, () => {
+        console.log(`Windows (${windows.length}):`);
+        for (const w of windows) {
+          const b = w.bounds ? `${w.bounds.width}x${w.bounds.height}@(${w.bounds.x},${w.bounds.y})` : '';
+          console.log(`  [win=${w.windowId} pid=${w.pid}] ${w.appName} — "${w.title}" ${b}`);
+        }
+      });
+      return;
+    }
+
+    if (sub === 'call') {
+      const toolName = positional[2];
+      if (!toolName) {
+        throw new Error("Usage: alice cua call <tool_name> ['<json>'] [--save-images <dir>] [--include-base64]");
+      }
+      const rawArg = positional[3] ?? flagStr(flags, 'args') ?? '{}';
+      let parsedArgs: Record<string, unknown>;
+      try {
+        parsedArgs = JSON.parse(rawArg) as Record<string, unknown>;
+      } catch (err) {
+        throw new Error(`Invalid JSON arguments for \`alice cua call ${toolName}\`: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      const res = await rt.cua.callTool(toolName, parsedArgs, {
+        saveImagesDir: flagStr(flags, 'save-images'),
+        includeBase64: flagBool(flags, 'include-base64'),
+      });
+      printOutput(res, asJson, () => {
+        if (res.text) console.log(res.text);
+        if (res.images.length > 0) {
+          console.log(`Images (${res.images.length}):`);
+          for (const img of res.images) {
+            console.log(`  - ${img.mimeType} (${img.bytes} bytes)${img.savedPath ? ` -> ${img.savedPath}` : ''}`);
+          }
+        }
+        if (res.structured && !res.text) {
+          console.log(JSON.stringify(res.structured, null, 2));
+        }
+      });
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+
+    if (sub === 'exec') {
+      const idx = argv.indexOf('exec');
+      const forwardArgs = idx >= 0 ? argv.slice(idx + 1) : positional.slice(2);
+      const res = await rt.cua.execStandaloneCli(forwardArgs);
+      if (asJson) {
+        console.log(JSON.stringify({ ok: res.exitCode === 0, ...res }, null, 2));
+      } else {
+        if (res.stdout) process.stdout.write(res.stdout);
+        if (res.stderr) process.stderr.write(res.stderr);
+      }
+      if (res.exitCode !== 0) process.exitCode = res.exitCode;
+      return;
+    }
+
+    if (sub === 'install-cli') {
+      const existing = rt.cua.findStandaloneCli();
+      if (existing && !flagBool(flags, 'force')) {
+        printOutput({ ok: true, alreadyInstalled: true, cliPath: existing }, asJson, () => {
+          console.log(`Standalone cua-driver CLI already installed at ${existing} (pass --force to reinstall).`);
+        });
+        return;
+      }
+      if (process.platform === 'win32') {
+        const ps = spawnSync(
+          'powershell',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://cua.ai/driver/install.ps1 | iex'],
+          { stdio: asJson ? 'pipe' : 'inherit', encoding: 'utf8' },
+        );
+        const ok = ps.status === 0;
+        printOutput({ ok, cliPath: rt.cua.findStandaloneCli() }, asJson);
+        if (!ok) process.exitCode = 1;
+        return;
+      }
+      const sh = spawnSync(
+        '/bin/bash',
+        ['-c', 'curl -fsSL https://cua.ai/driver/install.sh | bash -s -- --no-connect --no-test --no-modify-path'],
+        { stdio: asJson ? 'pipe' : 'inherit', encoding: 'utf8' },
+      );
+      const ok = sh.status === 0;
+      const cliPath = rt.cua.findStandaloneCli();
+      printOutput({ ok, cliPath }, asJson, () => {
+        console.log(ok ? `Installed standalone cua-driver CLI${cliPath ? ` at ${cliPath}` : ''}.` : 'Failed to install standalone cua-driver CLI.');
+      });
+      if (!ok) process.exitCode = 1;
+      return;
+    }
+
+    throw new Error('Usage: alice cua <doctor|tools|describe|apps|windows|call|permissions|exec|install-cli>');
   }
 
   if (cmd === 'reject') {

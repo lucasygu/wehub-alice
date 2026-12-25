@@ -6,7 +6,8 @@ description: >
   management, field-tested cold-email/LinkedIn/sourcing playbooks, SPF/DKIM/DMARC deliverability
   checks, CASL/CAN-SPAM/AU Spam Act & pre-NDA/partner-CC linters, same-thread follow-up sequences,
   email verification, vendor portal tracking, ICP feedback memory, CSV/Lark Bitable sync,
-  "Jarvis" calendar slots, rate-limited LinkedIn warm outreach, opt-in WeChat search, and Bob bridging.
+  bundled CUA Driver computer-use CLI/SDK (@trycua/cua-driver), "Jarvis" calendar slots,
+  rate-limited LinkedIn warm outreach, opt-in WeChat search, and Bob bridging.
 ---
 
 # Alice — Local Personal Assistant, B2B Outreach Engine & Visible Bob Bridge
@@ -133,7 +134,24 @@ alice lead stale --hours 48 --json
 alice lead followup <lead_id> --note "Confirmed 32-unit split OK; requested OEM warranty proof" --status qualifying --json
 ```
 
-### 8. "Jarvis" Calendar Slots, Opt-In WeChat & Mode 2 Local Daemon
+### 8. Bundled CUA Driver Computer Use (`@trycua/cua-driver` Base Tool Dependency)
+Alice bundles the native Rust `@trycua/cua-driver` SDK (39 background desktop & browser tools — no focus-stealing required) and optionally installs the standalone `cua-driver` CLI/MCP binary.
+- Use for non-focus-stealing desktop/browser inspection, vendor portal lookup, or workflow automation.
+- NEVER use CUA to auto-send outbound messages/emails/WeChat texts without explicit user approval, and NEVER solve/bypass CAPTCHAs or login walls.
+```bash
+alice cua doctor --json                     # Verify bundled native SDK, macOS Accessibility/Screen Recording & CLI
+alice cua tools --json                      # List all 39 bundled CUA computer-use & browser tools
+alice cua describe get_window_state --json  # Inspect JSON input schema for any tool
+alice cua apps --json                       # List running desktop applications
+alice cua windows --app "Chrome" --json     # List windows with exact bigint window IDs
+alice cua call get_desktop_state '{}' --save-images /tmp/cua-shots --json
+alice cua call get_window_state '{"pid":1234,"window_id":5678}' --json
+alice cua permissions --request             # Trigger macOS Accessibility / Screen Recording permission prompt
+alice cua install-cli                       # Optional: install standalone cua-driver CLI/MCP binary
+alice cua exec doctor                       # Forward directly to standalone cua-driver CLI if installed
+```
+
+### 9. "Jarvis" Calendar Slots, Opt-In WeChat & Mode 2 Local Daemon
 ```bash
 alice calendar slots --days 7 --count 3 --json
 alice wechat search --query "H200" --json

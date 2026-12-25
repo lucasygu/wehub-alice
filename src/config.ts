@@ -121,6 +121,12 @@ export const alicePolicySchema = z.object({
       allowHumanGatedDrafts: z.boolean().default(true),
     })
     .default({}),
+  cua: z
+    .object({
+      enabled: z.boolean().default(true),
+      preferEmbedded: z.boolean().default(true),
+    })
+    .default({}),
   gateway: z
     .object({
       enabled: z.boolean().default(false),

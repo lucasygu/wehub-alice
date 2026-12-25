@@ -9,6 +9,7 @@ import {
 } from './config.js';
 import { BobBridge } from './connectors/bob-bridge.js';
 import { CalendarConnector } from './connectors/calendar.js';
+import { CuaConnector } from './connectors/cua.js';
 import { EmailConnector, type EmailTransportAdapter } from './connectors/email.js';
 import { IMessageConnector, type ExecFileLike } from './connectors/imessage.js';
 import { LinkedInConnector } from './connectors/linkedin.js';
@@ -51,6 +52,7 @@ export * from './connectors/imessage.js';
 export * from './connectors/bob-bridge.js';
 export * from './connectors/email.js';
 export * from './connectors/calendar.js';
+export * from './connectors/cua.js';
 export * from './connectors/linkedin.js';
 export * from './connectors/wechat.js';
 export * from './gateway/types.js';
@@ -74,6 +76,7 @@ export interface AliceRuntime {
   email: EmailConnector;
   bobBridge: BobBridge;
   calendar: CalendarConnector;
+  cua: CuaConnector;
   linkedin: LinkedInConnector;
   wechat: WeChatConnector;
   relay: ThreeWayRelay;
@@ -147,6 +150,10 @@ export function createAliceRuntime(opts: {
     execImpl: opts.execImpl,
   });
 
+  const cua = new CuaConnector({
+    policy,
+  });
+
   const larkGw = new LarkGatewayChannel({ policy, secrets, fetchImpl: opts.fetchImpl });
   const slackGw = new SlackGatewayChannel({ policy, secrets, fetchImpl: opts.fetchImpl });
   const telegramGw = new TelegramGatewayChannel({ policy, secrets, fetchImpl: opts.fetchImpl });
@@ -218,6 +225,7 @@ export function createAliceRuntime(opts: {
     imessage,
     email,
     calendar,
+    cua,
     linkedin,
     wechat,
     larkGw,
@@ -237,6 +245,7 @@ export function createAliceRuntime(opts: {
     email,
     bobBridge,
     calendar,
+    cua,
     linkedin,
     wechat,
     relay,
