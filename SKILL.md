@@ -17,6 +17,7 @@ Alice runs **100% on the user's own computer** with **zero hidden backend calls*
 ## Bundled Field Playbooks (Read Before Drafting, Sourcing, or Auditing Quotes!)
 Whenever drafting cold emails, warming up LinkedIn prospects, researching targets, or auditing B300/GPU/hardware quotes, follow the bundled playbooks installed alongside this skill:
 - **`playbooks/compute-deals.md`**: Zelim's 6 base fields + 5 matching conditions, all-in unit cost comparison (contract + tech/brokerage fees + tax/currency), MOQ split-batch rules (total contract qty vs first-batch qty), 3-stage delivery separation, 7 inspect/POF/payment flows, batch deduplication, and zero-U-shield local vault privacy boundary.
+- **`playbooks/computer-use.md`**: Bundled CUA Driver (`@trycua/cua-driver`) API-first rules, non-focus-stealing background workflow, `private/cua-captures/` screenshot isolation, human approval before Send/Submit, and zero-CAPTCHA guardrail.
 - **`playbooks/cold-email.md`**: Single-goal reply craft (50–125 words, plain text, 3–6 word memo subject, verifiable delta opener without over-inferring, yes/no ask + referral escape hatch, engineer-grade accuracy, non-binding wording, locale spelling, Tue–Thu 08:30 local morning timing, Day 3→7→14 same-thread value-add follow-ups, CASL/AU Spam Act/CAN-SPAM compliance, pre-NDA vs post-NDA & clean-thread partner-CC etiquette).
 - **`playbooks/linkedin.md`**: Comment-first warm-up (3–5/day on <48h–7d posts), Free (4 notes/mo, 200 chars) vs Premium (300 chars) limits, 21-day pending invite withdrawal, link-free DM #1, same-company multi-channel downgrade rule, zero automation on principal accounts.
 - **`playbooks/sourcing.md`**: Project-first discovery (Project → Need Signal → Company Role → Decision-Maker → Public Contact Channel), strict A/B/C/Exclude tiering, EPC/Advisor/Owner leverage order, conference/tender sourcing, and feedback-driven ICP memory.
@@ -144,7 +145,8 @@ alice cua tools --json                      # List all 39 bundled CUA computer-u
 alice cua describe get_window_state --json  # Inspect JSON input schema for any tool
 alice cua apps --json                       # List running desktop applications
 alice cua windows --app "Chrome" --json     # List windows with exact bigint window IDs
-alice cua call get_desktop_state '{}' --save-images /tmp/cua-shots --json
+alice cua snapshot --app "WeChat" --json    # Capture screenshot safely into private/cua-captures/
+alice cua call get_desktop_state '{}' --save-images ~/.alice/workspace/private/cua-captures --json
 alice cua call get_window_state '{"pid":1234,"window_id":5678}' --json
 alice cua permissions --request             # Trigger macOS Accessibility / Screen Recording permission prompt
 alice cua install-cli                       # Optional: install standalone cua-driver CLI/MCP binary

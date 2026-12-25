@@ -210,6 +210,7 @@ Commands:
   cua describe <tool_name>                              Print JSON parameter schema for a Cua Driver tool
   cua apps                                              List running desktop applications (bundled CUA Driver)
   cua windows [--app <name>] [--pid <pid>]              List desktop windows with exact bigint window IDs
+  cua snapshot [--app <name>] [--pid <pid>]             Capture window/desktop screenshot safely into private/cua-captures/
   cua call <tool_name> ['<json>'] [--save-images <dir>] Invoke any Cua Driver tool via bundled Rust SDK
   cua permissions [--request]                           Check/request macOS Accessibility & Screen Recording grants
   cua exec <args...>                                    Forward directly to standalone cua-driver CLI (if installed)
@@ -1543,6 +1544,36 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
 
+    if (sub === 'snapshot') {
+      const app = flagStr(flags, 'app');
+      const pid = flagStr(flags, 'pid') ? Number(flagStr(flags, 'pid')) : undefined;
+      const outDir = flagStr(flags, 'out') ?? path.join(rt.paths.privateDir, 'cua-captures');
+      let res;
+      if (app || pid !== undefined) {
+        const wins = await rt.cua.listWindows({ app, pid });
+        if (wins.length === 0) {
+          throw new Error(`No windows found matching ${app ? `app="${app}"` : `pid=${pid}`}.`);
+        }
+        const targetWin = wins.find((w) => w.isOnScreen) ?? wins[0];
+        res = await rt.cua.callTool(
+          'get_window_state',
+          { pid: targetWin.pid, window_id: Number(targetWin.windowId) },
+          { saveImagesDir: outDir },
+        );
+      } else {
+        res = await rt.cua.callTool('get_desktop_state', {}, { saveImagesDir: outDir });
+      }
+      printOutput({ ...res, savedToPrivateZone: outDir }, asJson, () => {
+        console.log(`Captured CUA snapshot (${res.tool}) into private zone: ${outDir}`);
+        for (const img of res.images) {
+          console.log(`  - ${img.savedPath ?? '(in-memory)'} (${img.mimeType}, ${img.bytes} bytes)`);
+        }
+        if (res.text) console.log(res.text.slice(0, 600));
+      });
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+
     if (sub === 'call') {
       const toolName = positional[2];
       if (!toolName) {
@@ -1622,7 +1653,7 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
 
-    throw new Error('Usage: alice cua <doctor|tools|describe|apps|windows|call|permissions|exec|install-cli>');
+    throw new Error('Usage: alice cua <doctor|tools|describe|apps|windows|snapshot|call|permissions|exec|install-cli>');
   }
 
   if (cmd === 'reject') {
