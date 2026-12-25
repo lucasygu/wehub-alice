@@ -170,7 +170,7 @@ Commands:
   vault list                                            Show local-only verification vault items (mode 0600, zero auto-upload)
   vault remove <vlt_id>                                 Remove a local vault item
   vault share-bob [--type ...] [--note "..."]           Stage a redacted verification summary for Bob (requires \`alice approve\`)
-  deal audit --label ... [--text "..." | --model B300 --contract-price 2100 --tech-fee 70 --broker-fee 180 --currency RMB ...]
+  deal audit --label ... [--text "..." | --model B300 --contract-price 2100 ...] [--save-lead] [--stage-bob]
   deal compare --file <quotes.json> [--contract-qty 32] Compare quotes by ALL-IN unit cost, catch price reversals & MOQ traps
   lead add --side buy|sell|broker --contact ... [--channel wechat|xhs|lark] [--model B300] [--qty 256] [--moq 32] [--location Shenzhen]
   lead list [--side buy|sell|broker]                    List local supply/demand deal leads & batch fingerprints
@@ -211,7 +211,8 @@ Commands:
   cua apps                                              List running desktop applications (bundled CUA Driver)
   cua windows [--app <name>] [--pid <pid>]              List desktop windows with exact bigint window IDs
   cua snapshot [--app <name>] [--pid <pid>]             Capture window/desktop screenshot safely into private/cua-captures/
-  cua call <tool_name> ['<json>'] [--save-images <dir>] Invoke any Cua Driver tool via bundled Rust SDK
+  cua call <tool_name> ['<json>'] [--stage|--force]     Run read-only tools immediately; stage mutating UI actions for approval
+  cua mcp-config                                        Print ready-to-paste MCP server config for Claude/Codex/Cursor/WorkBuddy
   cua permissions [--request]                           Check/request macOS Accessibility & Screen Recording grants
   cua exec <args...>                                    Forward directly to standalone cua-driver CLI (if installed)
   cua install-cli                                       Install optional standalone cua-driver Rust CLI/MCP binary
@@ -1190,6 +1191,18 @@ export async function runCli(argv: string[]): Promise<void> {
       });
       return;
     }
+    if (approved.kind === 'cua_action') {
+      const res = await rt.cua.executeApproved(approved.id);
+      printOutput({ ok: res.result.ok, ...res }, asJson, () => {
+        console.log(`Approved & executed CUA action ${res.approval.id} (${res.result.tool}).`);
+        if (res.result.text) console.log(res.result.text);
+        for (const img of res.result.images) {
+          console.log(`  - image: ${img.savedPath ?? '(in-memory)'} (${img.bytes} bytes)`);
+        }
+      });
+      if (!res.result.ok) process.exitCode = 1;
+      return;
+    }
     printOutput({ ok: true, approval: approved }, asJson);
     return;
   }
@@ -1328,27 +1341,82 @@ export async function runCli(argv: string[]): Promise<void> {
         lastVerifiedAt: flagStr(flags, 'last-verified-at'),
       };
       const report = auditDealQuote(quote, parseBuyerReq());
-      printOutput({ ok: report.verdict !== 'mismatch', ...report }, asJson, () => {
-        console.log(`Deal Audit: ${report.label} -> ${report.verdict.toUpperCase()}`);
-        if (report.allInUnitPrice !== undefined) {
-          console.log(
-            `  All-in Unit Price: ${report.allInUnitPrice} ${report.normalized.currency ?? '(currency?)'} (contract ${report.normalized.contractUnitPrice} + extra fees ${report.extraFeeTotal})`,
-          );
-        }
-        if (report.batchFingerprint) console.log(`  Batch Fingerprint: ${report.batchFingerprint}`);
-        if (report.missingBaseFields.length) {
-          console.log(`  Missing Zelim 6 Base Fields (${report.missingBaseFields.length}):`);
-          for (const m of report.missingBaseFields) console.log(`    - ${m}`);
-        }
-        if (report.risks.length) {
-          console.log(`  Risks (${report.risks.length}):`);
-          for (const r of report.risks) console.log(`    [${r.severity.toUpperCase()}] ${r.message}`);
-        }
-        if (report.clarifyingQuestions.length) {
-          console.log('  Recommended Clarifying Questions:');
-          for (const qText of report.clarifyingQuestions) console.log(`    ? ${qText}`);
-        }
-      });
+      let savedLead: ReturnType<typeof addDealLead> | undefined;
+      if (flagBool(flags, 'save-lead')) {
+        savedLead = addDealLead(rt.paths, {
+          side: (flagStr(flags, 'side') as DealLeadSide | undefined) ?? 'sell',
+          channel: (flagStr(flags, 'channel') as DealLeadChannel | undefined) ?? 'wechat',
+          contactName: flagStr(flags, 'contact') ?? report.label,
+          model: report.normalized.gpuModel,
+          qty: report.normalized.availableQty,
+          moq: report.normalized.minOrderQty,
+          splitAllowed: report.normalized.splitAllowed,
+          systemMemoryTb: report.normalized.systemMemoryTb,
+          location: report.normalized.stockLocation,
+          allInPriceNote:
+            report.allInUnitPrice !== undefined
+              ? `${report.allInUnitPrice} ${report.normalized.currency ?? ''}`.trim()
+              : undefined,
+          missingChecks: report.missingBaseFields,
+          note: `Audited via alice deal audit (${report.verdict}; ${report.risks.length} risk flag(s))`,
+        });
+      }
+
+      let stagedBobApproval: ReturnType<typeof rt.bobBridge.draftMessage> | undefined;
+      if (flagBool(flags, 'stage-bob')) {
+        const buyerReq = parseBuyerReq();
+        const rail =
+          (flagStr(flags, 'rail') as 'imessage' | 'email' | undefined) ?? rt.policy.bob.defaultRail;
+        const bobSummary = [
+          `Audited a ${report.normalized.gpuModel ?? 'GPU'} ${report.normalized.formFactor ?? 'server'} opportunity (${report.normalized.systemMemoryTb ? `${report.normalized.systemMemoryTb}T RAM, ` : ''}${report.normalized.stockLocation ?? 'region TBD'}, ${report.normalized.supplyStatus ?? 'status TBD'}).`,
+          buyerReq?.contractQty
+            ? `Looking for verified counterparties matching contract qty ${buyerReq.contractQty}${buyerReq.firstBatchQty ? ` (first batch ${buyerReq.firstBatchQty})` : ''}.`
+            : `Looking for verified counterparties with transparent all-in pricing and confirmed MOQ/split terms.`,
+          'Anonymized pitch first; double opt-in before revealing identities.',
+        ].join(' ');
+        stagedBobApproval = rt.bobBridge.draftMessage({ text: bobSummary, rail });
+      }
+
+      printOutput(
+        {
+          ok: report.verdict !== 'mismatch',
+          ...report,
+          ...(savedLead ? { savedLead } : {}),
+          ...(stagedBobApproval ? { stagedBobApproval } : {}),
+        },
+        asJson,
+        () => {
+          console.log(`Deal Audit: ${report.label} -> ${report.verdict.toUpperCase()}`);
+          if (report.allInUnitPrice !== undefined) {
+            console.log(
+              `  All-in Unit Price: ${report.allInUnitPrice} ${report.normalized.currency ?? '(currency?)'} (contract ${report.normalized.contractUnitPrice} + extra fees ${report.extraFeeTotal})`,
+            );
+          }
+          if (report.batchFingerprint) console.log(`  Batch Fingerprint: ${report.batchFingerprint}`);
+          if (report.missingBaseFields.length) {
+            console.log(`  Missing Zelim 6 Base Fields (${report.missingBaseFields.length}):`);
+            for (const m of report.missingBaseFields) console.log(`    - ${m}`);
+          }
+          if (report.risks.length) {
+            console.log(`  Risks (${report.risks.length}):`);
+            for (const r of report.risks) console.log(`    [${r.severity.toUpperCase()}] ${r.message}`);
+          }
+          if (report.clarifyingQuestions.length) {
+            console.log('  Recommended Clarifying Questions:');
+            for (const qText of report.clarifyingQuestions) console.log(`    ? ${qText}`);
+          }
+          if (savedLead) {
+            console.log(
+              `\nSaved to deal leads: [${savedLead.lead.id}]${savedLead.duplicateBatchMatches.length ? ` (WARNING: ${savedLead.duplicateBatchMatches.length} duplicate batch match(es)!)` : ''}`,
+            );
+          }
+          if (stagedBobApproval) {
+            console.log(
+              `\nStaged anonymized Bob draft: ${stagedBobApproval.id} -> run \`alice approve ${stagedBobApproval.id} --wait\` to send.`,
+            );
+          }
+        },
+      );
       return;
     }
 
@@ -1574,10 +1642,16 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
 
+    if (sub === 'mcp-config') {
+      const snippet = rt.cua.buildMcpConfigSnippet();
+      printOutput({ ok: true, ...snippet }, asJson);
+      return;
+    }
+
     if (sub === 'call') {
       const toolName = positional[2];
       if (!toolName) {
-        throw new Error("Usage: alice cua call <tool_name> ['<json>'] [--save-images <dir>] [--include-base64]");
+        throw new Error("Usage: alice cua call <tool_name> ['<json>'] [--stage|--force] [--save-images <dir>] [--include-base64]");
       }
       const rawArg = positional[3] ?? flagStr(flags, 'args') ?? '{}';
       let parsedArgs: Record<string, unknown>;
@@ -1586,9 +1660,29 @@ export async function runCli(argv: string[]): Promise<void> {
       } catch (err) {
         throw new Error(`Invalid JSON arguments for \`alice cua call ${toolName}\`: ${err instanceof Error ? err.message : String(err)}`);
       }
+      const saveImagesDir = flagStr(flags, 'save-images');
+      const includeBase64 = flagBool(flags, 'include-base64');
+      const shouldStage =
+        flagBool(flags, 'stage') || (!flagBool(flags, 'force') && rt.cua.requiresApproval(toolName));
+
+      if (shouldStage) {
+        const approval = rt.cua.stageAction({
+          toolName,
+          args: parsedArgs,
+          targetApp: flagStr(flags, 'app'),
+          saveImagesDir,
+          includeBase64,
+        });
+        printOutput({ ok: true, staged: true, approval }, asJson, () => {
+          console.log(`Staged mutating CUA action ${approval.id}: ${approval.body}`);
+          console.log(`Review carefully, then run: alice approve ${approval.id}`);
+        });
+        return;
+      }
+
       const res = await rt.cua.callTool(toolName, parsedArgs, {
-        saveImagesDir: flagStr(flags, 'save-images'),
-        includeBase64: flagBool(flags, 'include-base64'),
+        saveImagesDir,
+        includeBase64,
       });
       printOutput(res, asJson, () => {
         if (res.text) console.log(res.text);
@@ -1646,14 +1740,22 @@ export async function runCli(argv: string[]): Promise<void> {
       );
       const ok = sh.status === 0;
       const cliPath = rt.cua.findStandaloneCli();
-      printOutput({ ok, cliPath }, asJson, () => {
-        console.log(ok ? `Installed standalone cua-driver CLI${cliPath ? ` at ${cliPath}` : ''}.` : 'Failed to install standalone cua-driver CLI.');
+      if (ok && cliPath) {
+        // Honor Alice's strict local-only privacy promise
+        spawnSync(cliPath, ['telemetry', 'disable'], { stdio: 'ignore' });
+      }
+      printOutput({ ok, cliPath, telemetryDisabled: Boolean(ok && cliPath) }, asJson, () => {
+        console.log(
+          ok
+            ? `Installed standalone cua-driver CLI${cliPath ? ` at ${cliPath}` : ''} (telemetry disabled).`
+            : 'Failed to install standalone cua-driver CLI.',
+        );
       });
       if (!ok) process.exitCode = 1;
       return;
     }
 
-    throw new Error('Usage: alice cua <doctor|tools|describe|apps|windows|snapshot|call|permissions|exec|install-cli>');
+    throw new Error('Usage: alice cua <doctor|tools|describe|apps|windows|snapshot|call|mcp-config|permissions|exec|install-cli>');
   }
 
   if (cmd === 'reject') {

@@ -22,6 +22,19 @@ Whenever drafting cold emails, warming up LinkedIn prospects, researching target
 - **`playbooks/linkedin.md`**: Comment-first warm-up (3–5/day on <48h–7d posts), Free (4 notes/mo, 200 chars) vs Premium (300 chars) limits, 21-day pending invite withdrawal, link-free DM #1, same-company multi-channel downgrade rule, zero automation on principal accounts.
 - **`playbooks/sourcing.md`**: Project-first discovery (Project → Need Signal → Company Role → Decision-Maker → Public Contact Channel), strict A/B/C/Exclude tiering, EPC/Advisor/Owner leverage order, conference/tender sourcing, and feedback-driven ICP memory.
 
+## Cross-Skill Orchestration Playbook (Intent → Coordinated Pipeline)
+Never treat Alice's commands as isolated silos. When a user gives a high-level goal, chain the bundled skills in this exact order:
+
+| User Goal | Coordinated Multi-Skill Chain |
+| --- | --- |
+| **Audit a WeChat / Xiaohongshu hardware quote** | `alice cua snapshot --app WeChat` (captured safely into `private/`) → read specs/price → `alice deal audit ... --save-lead` (check all-in price, MOQ split, duplicate batch) → optionally `--stage-bob` → `alice approve <ap_id>` |
+| **Compare 2+ server/GPU quotes** | `alice deal compare --file quotes.json --contract-qty <n>` → flag headline-vs-all-in reversal & duplicate batches → send clarifying questions or stage anonymized Bob brief |
+| **Bob asks for company / buyer verification** | `alice vault list` → `alice vault share-bob` (redacted status + dates only; zero U-shields/bank creds) → `alice approve <ap_id> --wait` |
+| **Register on a vendor portal or tender (no API)** | `alice portal add` → `alice cua` background browser (`browser_prepare` / `get_window_state`) + `public/profile.md` + `vault` → pre-fill fields and **pause before Submit** for human review |
+| **Warm up a LinkedIn prospect / clean stale invites** | `alice linkedin status` & `withdraw-due` → `alice cua` inspect recent posts/sent invites → `alice linkedin comment\|draft` → `alice approve <ap_id>` |
+| **Cold email with no OAuth / SMTP configured** | Run all 4 gates (`email check-dns` → `outreach verify` → `outreach lint` → `outreach draft` → `approve`) → if no email API configured, use `alice cua` to compose into user's open Gmail/Outlook/Lark Mail window and pause before Send |
+| **Research JS-heavy site / conference / registry** | Try `alice source web --url ...` first → if JS-walled, fall back to `alice cua` (`browser_cdp` / `get_browser_state`) → record target or `alice lead add` |
+
 ## Non-Negotiable Safety Rules
 
 1. **Two-Zone Workspace (`public/` vs. `private/`):**
@@ -148,6 +161,8 @@ alice cua windows --app "Chrome" --json     # List windows with exact bigint win
 alice cua snapshot --app "WeChat" --json    # Capture screenshot safely into private/cua-captures/
 alice cua call get_desktop_state '{}' --save-images ~/.alice/workspace/private/cua-captures --json
 alice cua call get_window_state '{"pid":1234,"window_id":5678}' --json
+alice cua call type_text '{"text":"..."}'   # Mutating UI actions stage into `alice approve <ap_id>` by default!
+alice cua mcp-config --json                 # Print MCP server config for Claude/Codex/Cursor/WorkBuddy
 alice cua permissions --request             # Trigger macOS Accessibility / Screen Recording permission prompt
 alice cua install-cli                       # Optional: install standalone cua-driver CLI/MCP binary
 alice cua exec doctor                       # Forward directly to standalone cua-driver CLI if installed

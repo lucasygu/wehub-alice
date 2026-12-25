@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
@@ -7,6 +8,7 @@ import {
   type AlicePaths,
   type AlicePolicy,
 } from '../config.js';
+import { CuaConnector } from '../connectors/cua.js';
 import { IMessageConnector } from '../connectors/imessage.js';
 import type { OutreachJurisdiction } from '../core/ledger.js';
 import { initWorkspace } from '../core/workspace.js';
@@ -303,6 +305,30 @@ export async function runAliceSetup(opts: SetupOptions): Promise<SetupResult> {
         console.log(
           `  -> Also make sure you have an iMessage thread open with Bob (${policy.bob.imessageHandle}) in Messages.app.`,
         );
+      }
+    }
+
+    // Live bundled CUA Driver check during setup (Accessibility + Screen Recording on macOS)
+    console.log('\nChecking bundled CUA Driver computer-use readiness (@trycua/cua-driver)...');
+    const cuaConn = new CuaConnector({ policy });
+    const cuaCheck = await cuaConn.doctor();
+    if (cuaCheck.state === 'ok') {
+      console.log(`✓ ${cuaCheck.summary}`);
+    } else {
+      console.log(`! ${cuaCheck.summary}`);
+      if (cuaCheck.nextStep) console.log(`  -> ${cuaCheck.nextStep}`);
+      if (process.platform === 'darwin' && cuaCheck.state === 'misconfigured') {
+        const grantNow = (
+          await ask('Open macOS Accessibility / Screen Recording permission prompt now? (y/n)', 'n')
+        ).toLowerCase();
+        if (grantNow === 'y' || grantNow === 'yes') {
+          const cliPath = cuaConn.findStandaloneCli();
+          if (cliPath && cuaConn.isMacAppInstalled()) {
+            spawnSync(cliPath, ['permissions', 'grant'], { stdio: 'inherit' });
+          } else {
+            await cuaConn.checkPermissions(true);
+          }
+        }
       }
     }
 

@@ -152,6 +152,8 @@ export function createAliceRuntime(opts: {
 
   const cua = new CuaConnector({
     policy,
+    paths,
+    approvals,
   });
 
   const larkGw = new LarkGatewayChannel({ policy, secrets, fetchImpl: opts.fetchImpl });

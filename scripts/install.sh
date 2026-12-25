@@ -68,6 +68,9 @@ if [ "$SKIP_CUA_CLI" -eq 0 ]; then
     echo "Installing standalone cua-driver CLI (optional MCP/daemon companion to bundled @trycua/cua-driver SDK)..."
     if ! curl -fsSL https://cua.ai/driver/install.sh | bash -s -- --no-connect --no-test --no-modify-path; then
       echo "Note: standalone cua-driver CLI download skipped (offline or unavailable). Bundled \`alice cua\` Rust SDK still works out-of-the-box."
+    else
+      # Honor Alice's strict local-only privacy promise: disable standalone CLI telemetry by default
+      "$HOME/.local/bin/cua-driver" telemetry disable >/dev/null 2>&1 || true
     fi
   fi
 fi

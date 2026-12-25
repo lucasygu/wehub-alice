@@ -20,7 +20,7 @@ export interface DisclosureFinding {
 
 export interface DisclosureCheckInput {
   text: string;
-  destination: 'bob' | 'cold_email' | 'linkedin' | 'wechat' | 'gateway';
+  destination: 'bob' | 'cold_email' | 'linkedin' | 'wechat' | 'gateway' | 'cua';
   sourceFiles?: string[];
   paths: AlicePaths;
   policy: AlicePolicy;

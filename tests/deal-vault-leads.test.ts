@@ -213,14 +213,63 @@ describe('Alice Local Verification Vault, Deal Quote Auditor, Lead Tracker & Wor
     fs.rmSync(ws, { recursive: true, force: true });
   });
 
-  it('supports installing SKILL.md + all 4 playbooks into a custom directory (WorkBuddy / custom hosts)', async () => {
+  it('supports installing SKILL.md + all 5 playbooks into a custom directory (WorkBuddy / custom hosts)', async () => {
     const customDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alice-workbuddy-skill-'));
     await runCli(['install-skill', '--dir', customDir, '--json']);
     expect(fs.existsSync(path.join(customDir, 'SKILL.md'))).toBe(true);
     expect(fs.existsSync(path.join(customDir, 'playbooks', 'compute-deals.md'))).toBe(true);
+    expect(fs.existsSync(path.join(customDir, 'playbooks', 'computer-use.md'))).toBe(true);
     expect(fs.existsSync(path.join(customDir, 'playbooks', 'cold-email.md'))).toBe(true);
     expect(fs.existsSync(path.join(customDir, 'playbooks', 'linkedin.md'))).toBe(true);
     expect(fs.existsSync(path.join(customDir, 'playbooks', 'sourcing.md'))).toBe(true);
     fs.rmSync(customDir, { recursive: true, force: true });
+  });
+
+  it('chains deal audit -> save lead -> stage anonymized Bob draft in one CLI call', async () => {
+    const ws = mkTempWorkspace();
+    const paths = resolveAlicePaths(ws);
+    initWorkspace(paths);
+
+    await runCli([
+      'deal',
+      'audit',
+      '--workspace',
+      ws,
+      '--label',
+      'Shenzhen B300',
+      '--model',
+      'B300',
+      '--form-factor',
+      'server_8gpu',
+      '--ram-tb',
+      '4',
+      '--qty',
+      '256',
+      '--location',
+      'Shenzhen',
+      '--currency',
+      'RMB',
+      '--contract-price',
+      '2296',
+      '--broker-fee',
+      '44',
+      '--contract-qty',
+      '256',
+      '--first-batch-qty',
+      '32',
+      '--save-lead',
+      '--stage-bob',
+      '--json',
+    ]);
+
+    const leads = listDealLeads(paths);
+    expect(leads).toHaveLength(1);
+    expect(leads[0].batchFingerprint).toBe('B300:4T:256:SHENZHEN');
+
+    const approvalsRaw = fs.readFileSync(path.join(paths.ledgerDir, 'approvals.jsonl'), 'utf8');
+    expect(approvalsRaw).toContain('"kind":"bob_message"');
+    expect(approvalsRaw).toContain('contract qty 256');
+
+    fs.rmSync(ws, { recursive: true, force: true });
   });
 });

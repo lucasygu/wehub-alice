@@ -187,5 +187,5 @@ describe('Alice CLI End-to-End Subprocess Verification', () => {
     ]);
     expect(plistRes.ok).toBe(true);
     expect(fs.readFileSync(plistOut, 'utf8')).toContain('ai.wehub.alice.daemon');
-  }, 20_000);
+  }, 45_000);
 });

@@ -17,16 +17,30 @@ Alice runs **100% locally on your own computer**. It represents **you** inside y
 
 ### Step 1: Clone & One-Command Install
 *(Private repo: make sure your GitHub account has collaborator access to `lucasygu/wehub-alice` and is signed in via `gh auth login` or SSH.)*
+
+**macOS / Linux:**
 ```bash
 git clone https://github.com/lucasygu/wehub-alice.git
 cd wehub-alice
 ./scripts/install.sh
 ```
+
+**Windows (PowerShell — Works with WorkBuddy, Claude Code, Codex, Cursor):**
+```powershell
+git clone https://github.com/lucasygu/wehub-alice.git
+cd wehub-alice
+npm install
+npm run build
+node .\bin\alice.js install-skill --target workbuddy
+node .\bin\alice.js setup
+```
+*(Bundled `@trycua/cua-driver` automatically pulls native Windows x64/ARM64 binaries with zero Visual C++ Redistributable install needed.)*
+
 What `./scripts/install.sh` does automatically:
 1. Checks Node 22+, installs dependencies (`pnpm` or `npm`) — including the bundled **`@trycua/cua-driver`** Rust computer-use SDK (macOS/Linux/Windows) — and builds `dist/`.
 2. Links `~/.local/bin/alice` onto your `PATH` (and tells you the exact shell export line if `~/.local/bin` isn't in `PATH` yet).
-3. Installs `SKILL.md` + all 4 field playbooks (`playbooks/compute-deals.md`, `cold-email.md`, `linkedin.md`, `sourcing.md`) into Claude Code, Codex, Cursor, Gemini/Antigravity, Agents, and WorkBuddy (`~/.workbuddy/skills/alice/`).
-4. Installs the optional standalone **`cua-driver`** Rust CLI / MCP binary alongside the bundled SDK (skip with `--no-cua-cli`).
+3. Installs `SKILL.md` + all 5 field playbooks (`compute-deals.md`, `computer-use.md`, `cold-email.md`, `linkedin.md`, `sourcing.md`) into Claude Code, Codex, Cursor, Gemini/Antigravity, Agents, and WorkBuddy (`~/.workbuddy/skills/alice/`).
+4. Installs the optional standalone **`cua-driver`** Rust CLI / MCP binary (and disables its telemetry automatically; skip with `--no-cua-cli`).
 5. Launches the interactive `alice setup` wizard.
 
 *(Prefer to run setup later? Pass `./scripts/install.sh --no-setup`.)*
@@ -46,20 +60,22 @@ The wizard sets up your local workspace (`~/.alice/workspace/`) without needing 
 
 ---
 
-### Step 3: Grant macOS Permissions for iMessage (Mac Users — 1 Minute)
-To let Alice read Bob's replies and send **your explicitly approved** replies inside your own iMessage DM with Bob:
-1. **Open Messages.app** and make sure you are signed in to iMessage. *(Tip: send a quick `"Hi Bob"` to **`+14155947399`** once if you have never messaged Bob before.)*
-2. **Full Disk Access (to read replies from `~/Library/Messages/chat.db`):**
-   - Open **System Settings → Privacy & Security → Full Disk Access**
-   - Toggle ON your terminal / IDE app (e.g., `Terminal`, `iTerm`, `Warp`, `Cursor`, or `Push`), then restart that terminal.
-3. **Automation (to send approved messages via `Messages.app`):**
-   - The first time you run `alice doctor imessage`, macOS prompts **"Allow <App> to control Messages?"** → click **Allow** (or check **System Settings → Privacy & Security → Automation**).
-4. **Verify both READ and SEND readiness:**
-   ```bash
-   alice doctor imessage
-   ```
-   Expected output:
-   `[OK] imessage: macOS Messages database readable (... messages indexed) & Messages.app Automation ready.`
+### Step 3: Grant macOS Permissions (Mac Users — 1–2 Minutes)
+
+| Feature | macOS Permission | How to Grant Once |
+| --- | --- | --- |
+| **Bob DM Read (`chat.db`)** | **Full Disk Access** | **System Settings → Privacy & Security → Full Disk Access** → enable your terminal/IDE (`Terminal`, `Warp`, `Cursor`, `Push`) and restart it |
+| **Bob DM Send (`Messages.app`)** | **Automation → Messages** | Open **Messages.app** (signed in to iMessage), send `"Hi Bob"` to `+14155947399` once, then click **Allow** when `alice doctor imessage` prompts |
+| **Bundled CUA Driver (Desktop/Browser)** | **Accessibility** + **Screen Recording** | Run **`cua-driver permissions grant`** once — macOS grants `/Applications/CuaDriver.app`, so **Claude Code, Codex, Cursor, WorkBuddy, and Terminal** all share the same grant automatically! *(If using embedded mode only, grant your terminal app via `alice cua permissions --request`.)* |
+
+Verify both readiness checks:
+```bash
+alice doctor imessage
+alice doctor cua
+```
+Expected outputs:
+- `[OK] imessage: macOS Messages database readable (... messages indexed) & Messages.app Automation ready.`
+- `[OK] cua: Bundled @trycua/cua-driver v0.86.0 ready (39 tools, ...).`
 
 ---
 
@@ -135,6 +151,9 @@ Because `./scripts/install.sh` installed `SKILL.md` + `playbooks/`, your AI agen
 | Workflow | Commands |
 | --- | --- |
 | **Talk to Bob (Mode 1 DM)** | `alice bob status` · `alice bob draft --text "..."` · `alice approve <ap_id> --wait` · `alice bob reply-pitch --choice direct\|desk\|decline\|question` · `alice bob history --coalesce` |
+| **Local Verification Vault (1+1>2)** | `alice vault add --type business_license\|po_authority\|pof_redacted ...` · `alice vault list` · `alice vault share-bob` (redacted status + dates only; zero U-shields/bank creds) |
+| **B300 / Hardware Deal Audit & Leads** | `alice deal audit --label ... --text "..." [--save-lead] [--stage-bob]` · `alice deal compare --file quotes.json` · `alice lead add\|list\|stale\|followup` |
+| **Bundled CUA Computer Use (39 Tools)** | `alice cua doctor` · `alice cua tools` · `alice cua apps` · `alice cua windows --app WeChat` · `alice cua snapshot --app WeChat` · `alice cua call <tool> '<json>'` (mutating actions stage into `alice approve`) · `alice cua mcp-config` |
 | **Cold Email (4-Gate Protected)** | `alice email check-dns` · `alice outreach add-target ...` · `alice outreach verify --email ...` · `alice outreach lint ...` · `alice outreach draft ... --local-morning` · `alice outreach followup --due` · `alice outreach sync` · `alice outreach report` |
 | **Sourcing, Portals & Feedback** | `alice source web --url ...` · `alice source search --provider theirstack --query ...` · `alice portal add ...` · `alice outreach feedback --company ... --decision reject --reason "..." --rule "..."` |
 | **Offline Excel / Lark Sync** | `alice ledger export --out targets.csv` · `alice ledger import targets.csv` · `alice ledger sync-lark --base-token ... --table-id ... --direction push\|pull` |
@@ -166,6 +185,8 @@ Because `./scripts/install.sh` installed `SKILL.md` + `playbooks/`, your AI agen
 - **`Messages.app Automation probe failed`:** Open **Messages.app**, verify iMessage is signed in, and allow Automation in **System Settings → Privacy & Security → Automation**.
 - **Cold emails landing in Outlook spam:** Run `alice email check-dns <your-domain>`. Missing DKIM alignment or brand-new lookalike domains trigger Outlook spam filters — add SPF + 2048-bit aligned DKIM + DMARC first, or use a properly authenticated subdomain of an aged company domain.
 - **LinkedIn `Free connect-note cap reached`:** Free LinkedIn accounts cap personalized invites (~4/month, 200 chars). If you have LinkedIn Premium, set `linkedin.accountTier: premium` in `~/.alice/workspace/policy.yaml`.
+- **CUA permissions missing after switching from Terminal to Cursor/WorkBuddy:** Install `/Applications/CuaDriver.app` via `alice cua install-cli` and run `cua-driver permissions grant` once — with `cua.mode: auto` (default), all IDEs and WorkBuddy share `CuaDriver.app`'s grant.
+- **CUA `screen_locked` or blank screenshot:** Wake and unlock the Mac before running `alice cua snapshot` or UI actions. Browser automation (`browser_prepare`) defaults to a clean isolated browser; attaching to an existing logged-in browser profile always requires explicit user authorization.
 
 ---
 

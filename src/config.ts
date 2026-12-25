@@ -124,7 +124,9 @@ export const alicePolicySchema = z.object({
   cua: z
     .object({
       enabled: z.boolean().default(true),
-      preferEmbedded: z.boolean().default(true),
+      mode: z.enum(['auto', 'embedded', 'daemon']).default('auto'),
+      preferEmbedded: z.boolean().optional(),
+      requireApprovalForMutations: z.boolean().default(true),
     })
     .default({}),
   gateway: z

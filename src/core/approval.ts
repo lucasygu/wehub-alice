@@ -12,7 +12,8 @@ export type ApprovalKind =
   | 'cold_email'
   | 'linkedin_action'
   | 'wechat_draft'
-  | 'calendar_booking';
+  | 'calendar_booking'
+  | 'cua_action';
 
 export type ApprovalStatus =
   | 'pending'
