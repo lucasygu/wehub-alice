@@ -333,7 +333,7 @@ export class LinkedInConnector implements VerifiableConnector {
       );
     }
 
-    // Same-company multi-channel collision check (Jade's rule: if company already engaged, use light non-pitch connect)
+    // Same-company multi-channel collision check (if company already engaged, use light non-pitch connect)
     const domain = input.companyDomain?.trim().toLowerCase();
     const companyLower = input.company?.trim().toLowerCase();
     const priorEmail = materializeById(this.ledgers.outreach.readAll()).find(

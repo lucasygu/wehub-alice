@@ -84,7 +84,7 @@ describe('Alice Local Verification Vault, Deal Quote Auditor, Lead Tracker & Wor
   });
 
   it('reproduces B300 Contract A vs B all-in price reversal, catches 295U shorthand, MOQ mismatch & duplicate batches', () => {
-    // Exact real-world case from Jiakang's 41-record B300 survey:
+    // Real-world B300 quote reversal case:
     // Contract A: ¥2100w contract + ¥70w tech + ¥180w broker = ¥2350w all-in
     // Contract B: ¥2296w contract + ¥44w extra = ¥2340w all-in (B is ¥10w CHEAPER all-in despite ¥196w higher contract headline!)
     const cmp = compareDealQuotes(

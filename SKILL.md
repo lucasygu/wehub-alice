@@ -18,7 +18,7 @@ Alice runs **100% on the user's own computer** with **zero hidden backend calls*
 ## Bundled Field Playbooks (Read Before Drafting, Sourcing, or Auditing Quotes!)
 Whenever drafting cold emails, warming up LinkedIn prospects, researching targets, or auditing B300/GPU/hardware quotes, follow the bundled playbooks installed alongside this skill:
 - **`playbooks/content-hooks.md`**: General-purpose B2B export "Industry News Hook + Verified LinkedIn Draft" workflow (1–2 week triggers, strict primary source/filename verification, 2–3 human-reviewed draft variants, daily 30-min high-reach comment routine, real buyer-signal vs. vanity-view tracking) plus Bob→Alice no-match local handoff guardrails (user's own identity only, draft-only, never auto-enroll cold replies into Bob).
-- **`playbooks/compute-deals.md`**: Zelim's 6 base fields + 5 matching conditions, all-in unit cost comparison (contract + tech/brokerage fees + tax/currency), MOQ split-batch rules (total contract qty vs first-batch qty), 3-stage delivery separation, 7 inspect/POF/payment flows, batch deduplication, and zero-U-shield local vault privacy boundary.
+- **`playbooks/compute-deals.md`**: 6 base fields + 5 matching conditions, all-in unit cost comparison (contract + tech/brokerage fees + tax/currency), MOQ split-batch rules (total contract qty vs first-batch qty), 3-stage delivery separation, 7 inspect/POF/payment flows, batch deduplication, and zero-U-shield local vault privacy boundary.
 - **`playbooks/computer-use.md`**: Bundled CUA Driver (`@trycua/cua-driver`) API-first rules, non-focus-stealing background workflow, `private/cua-captures/` screenshot isolation, human approval before Send/Submit, and zero-CAPTCHA guardrail.
 - **`playbooks/cold-email.md`**: Single-goal reply craft (50–125 words, plain text, 3–6 word memo subject, verifiable delta opener without over-inferring, yes/no ask + referral escape hatch, engineer-grade accuracy, non-binding wording, locale spelling, Tue–Thu 08:30 local morning timing, Day 3→7→14 same-thread value-add follow-ups, CASL/AU Spam Act/CAN-SPAM compliance, pre-NDA vs post-NDA & clean-thread partner-CC etiquette).
 - **`playbooks/linkedin.md`**: Comment-first warm-up (3–5/day on <48h–7d posts), Free (4 notes/mo, 200 chars) vs Premium (300 chars) limits, 21-day pending invite withdrawal, link-free DM #1, same-company multi-channel downgrade rule, zero automation on principal accounts.
@@ -156,7 +156,7 @@ alice vault share-bob --json                # Stages redacted status+dates summa
 
 ### 7. Standalone Free Deal Quote Auditor & Supply/Demand Lead Tracker (Works Without Bob!)
 ```bash
-# Audit any WeChat/Lark GPU or hardware quote against Zelim's 6+5 checklist & 7 trading traps
+# Audit any WeChat/Lark GPU or hardware quote against the 6+5 checklist & 7 trading traps
 alice deal audit --label "Shenzhen Supermicro A" --model B300 --form-factor server_8gpu --ram-tb 4 --qty 256 --split-allowed false --currency RMB --tax-included --contract-price 2100 --tech-fee 70 --broker-fee 180 --contract-qty 32 --json
 alice deal compare --file quotes.json --contract-qty 256 --require-ram-tb 4 --json
 

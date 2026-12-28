@@ -1685,7 +1685,7 @@ export async function runCli(argv: string[]): Promise<void> {
           }
           if (report.batchFingerprint) console.log(`  Batch Fingerprint: ${report.batchFingerprint}`);
           if (report.missingBaseFields.length) {
-            console.log(`  Missing Zelim 6 Base Fields (${report.missingBaseFields.length}):`);
+            console.log(`  Missing 6 Base Fields (${report.missingBaseFields.length}):`);
             for (const m of report.missingBaseFields) console.log(`    - ${m}`);
           }
           if (report.risks.length) {

@@ -2,7 +2,7 @@
 
 Distilled from 41 real-world WeChat/Xiaohongshu trading conversations, 103 quote screenshots, and 7 contract/LOI documents.
 
-## 1. Zelim's 6 Base Fields (Extract First)
+## 1. The 6 Base Fields (Extract First)
 1. **Chip & Form Factor**: e.g. B300 / B200 / H200 / Ascend 950PR / 950DT — bare card vs 8-GPU server vs NVL72 rack. Always check VRAM per GPU (H200 141GB / B200 180GB / B300 288GB) AND system RAM (`3T = 96GB×32` vs `4T = 128GB×32`).
 2. **Server Attribution & Condition**: OEM (Supermicro / Dell / Gigabyte) vs certified partner vs whitebox; new vs used.
 3. **Supply Role**: direct stock holder vs authorized distributor vs intermediary/broker — and who has authority to lock inventory, confirm final price, and schedule inspection.

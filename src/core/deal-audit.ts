@@ -189,8 +189,8 @@ export function buildDealBatchFingerprint(q: DealQuoteInput): string | undefined
 }
 
 /**
- * Audits a single compute/GPU quote against Zelim's 6 base fields + 5 matching conditions
- * and flags real-world B300/H200 trading traps from Jiakang's 41-case market survey.
+ * Audits a single compute/GPU quote against the 6 base fields + 5 matching conditions
+ * and flags real-world B300/H200 trading traps from field market surveys.
  */
 export function auditDealQuote(
   rawInput: DealQuoteInput,
@@ -201,7 +201,7 @@ export function auditDealQuote(
   const risks: DealRiskFlag[] = [];
   const questions: string[] = [];
 
-  // Zelim's 6 base fields check
+  // 6 base fields check
   const missingBaseFields: string[] = [];
   if (!q.gpuModel || !q.formFactor) missingBaseFields.push('01 芯片型号与交付形态 (GPU model & form factor)');
   if (!q.serverAttribution || !q.hardwareCondition) missingBaseFields.push('02 整机属性与新旧 (OEM/partner/whitebox & new/used)');

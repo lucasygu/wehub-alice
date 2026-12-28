@@ -73,7 +73,7 @@ export function listPortals(
 
 /**
  * Records a human accept/partial/reject judgment on a prospect so future sourcing batches
- * learn exact exclusion/inclusion criteria (Jiakang + Jade feedback loop).
+ * learn exact exclusion/inclusion criteria from human review feedback.
  */
 export function recordIcpFeedback(
   paths: AlicePaths,

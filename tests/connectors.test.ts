@@ -58,7 +58,7 @@ describe('Calendar ("Jarvis"), LinkedIn Rate-Limiter, and Opt-In WeChat Connecto
     expect(proposed.snippet).toContain('https://cal.com/lucas/30min');
 
     const mtg = calendar.recordMeeting({
-      title: 'Basevec x Acme DC Intro',
+      title: 'NorthStar x Acme DC Intro',
       attendeeEmail: 'alex@acmedc.example',
       startIso: proposed.slots[0].startIso,
       endIso: proposed.slots[0].endIso,

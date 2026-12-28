@@ -16,7 +16,6 @@ Alice runs **100% locally on your own computer**. It represents **you** inside y
 ---
 
 ### Step 1: Clone & One-Command Install
-*(Private repo: make sure your GitHub account has collaborator access to `lucasygu/wehub-alice` and is signed in via `gh auth login` or SSH.)*
 
 **macOS / Linux:**
 ```bash
@@ -134,7 +133,7 @@ alice doctor
 alice bob status
 
 # 3. Draft your first Disclosure-Gated message to Bob (nothing is sent yet!)
-alice bob draft --text "Hey Bob — Alice here representing Jayden. Here is my active mandate: ..."
+alice bob draft --text "Hey Bob — Alice here representing Alex. Here is my active mandate: ..."
 
 # 4. Review the preview, then approve to send in your iMessage DM & wait for Bob's reply
 alice approve <ap_id> --wait
