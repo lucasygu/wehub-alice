@@ -6,8 +6,9 @@ description: >
   management, field-tested cold-email/LinkedIn/sourcing playbooks, SPF/DKIM/DMARC deliverability
   checks, CASL/CAN-SPAM/AU Spam Act & pre-NDA/partner-CC linters, same-thread follow-up sequences,
   email verification, vendor portal tracking, ICP feedback memory, CSV/Lark Bitable sync,
-  bundled CUA Driver computer-use CLI/SDK (@trycua/cua-driver), "Jarvis" calendar slots,
-  rate-limited LinkedIn warm outreach, opt-in WeChat search, and Bob bridging.
+  general-purpose B2B export content-hooks & verified LinkedIn drafting, Bob no-match local
+  outreach handoffs, bundled CUA Driver computer-use CLI/SDK (@trycua/cua-driver), "Jarvis"
+  calendar slots, rate-limited LinkedIn warm outreach, opt-in WeChat search, and Bob bridging.
 ---
 
 # Alice — Local Personal Assistant, B2B Outreach Engine & Visible Bob Bridge
@@ -16,6 +17,7 @@ Alice runs **100% on the user's own computer** with **zero hidden backend calls*
 
 ## Bundled Field Playbooks (Read Before Drafting, Sourcing, or Auditing Quotes!)
 Whenever drafting cold emails, warming up LinkedIn prospects, researching targets, or auditing B300/GPU/hardware quotes, follow the bundled playbooks installed alongside this skill:
+- **`playbooks/content-hooks.md`**: General-purpose B2B export "Industry News Hook + Verified LinkedIn Draft" workflow (1–2 week triggers, strict primary source/filename verification, 2–3 human-reviewed draft variants, daily 30-min high-reach comment routine, real buyer-signal vs. vanity-view tracking) plus Bob→Alice no-match local handoff guardrails (user's own identity only, draft-only, never auto-enroll cold replies into Bob).
 - **`playbooks/compute-deals.md`**: Zelim's 6 base fields + 5 matching conditions, all-in unit cost comparison (contract + tech/brokerage fees + tax/currency), MOQ split-batch rules (total contract qty vs first-batch qty), 3-stage delivery separation, 7 inspect/POF/payment flows, batch deduplication, and zero-U-shield local vault privacy boundary.
 - **`playbooks/computer-use.md`**: Bundled CUA Driver (`@trycua/cua-driver`) API-first rules, non-focus-stealing background workflow, `private/cua-captures/` screenshot isolation, human approval before Send/Submit, and zero-CAPTCHA guardrail.
 - **`playbooks/cold-email.md`**: Single-goal reply craft (50–125 words, plain text, 3–6 word memo subject, verifiable delta opener without over-inferring, yes/no ask + referral escape hatch, engineer-grade accuracy, non-binding wording, locale spelling, Tue–Thu 08:30 local morning timing, Day 3→7→14 same-thread value-add follow-ups, CASL/AU Spam Act/CAN-SPAM compliance, pre-NDA vs post-NDA & clean-thread partner-CC etiquette).
@@ -27,6 +29,8 @@ Never treat Alice's commands as isolated silos. When a user gives a high-level g
 
 | User Goal | Coordinated Multi-Skill Chain |
 | --- | --- |
+| **Bob has no verified match yet (`NO_MATCH_OFFER_ALICE`)** | `alice handoff from-bob --side ... --vertical ... --summary "..." --gap "..."` → runs 100% locally under **user's own identity** (never claiming Bob endorsement) → `alice source web` + `alice outreach draft` / `alice linkedin draft` → pause at `alice approve <ap_id>` (never auto-enroll cold replies into Bob) |
+| **Build overseas LinkedIn authority for any B2B export vertical** | `alice content hooks --industry "..." --title "..." --source-url https://... --verified` → `alice content draft --hook <hk_id>` (2–3 Disclosure-Gated drafts for human selection) + daily `alice content comment` → log real buyer procurement questions via `alice content log` & review `alice content status` |
 | **Audit a WeChat / Xiaohongshu hardware quote** | `alice cua snapshot --app WeChat` (captured safely into `private/`) → read specs/price → `alice deal audit ... --save-lead` (check all-in price, MOQ split, duplicate batch) → optionally `--stage-bob` → `alice approve <ap_id>` |
 | **Compare 2+ server/GPU quotes** | `alice deal compare --file quotes.json --contract-qty <n>` → flag headline-vs-all-in reversal & duplicate batches → send clarifying questions or stage anonymized Bob brief |
 | **Bob asks for company / buyer verification** | `alice vault list` → `alice vault share-bob` (redacted status + dates only; zero U-shields/bank creds) → `alice approve <ap_id> --wait` |
@@ -124,6 +128,21 @@ alice linkedin comment --target "https://www.linkedin.com/feed/update/..." --tex
 alice linkedin draft --action connect_note --target "https://www.linkedin.com/in/example" --company "Acme DC" --text "Hi Alex — ..." --json
 alice linkedin withdraw-due --json           # Pending invites older than 21 days
 alice linkedin mark --id <li_id> --status accepted|withdrawn --json
+```
+
+### 5b. B2B Export Content Hooks, Verified LinkedIn Drafts & Bob No-Match Handoff
+General-purpose for ANY B2B cross-border export industry. Enforces primary source/filename verification (never fabricates policy dates or filenames), Disclosure Gate protection, human selection/editing (zero auto-posting), and separates real procurement buyer questions from vanity views/likes.
+```bash
+# Collect verified 1-2 week industry news hooks & draft 2-3 human-reviewed LinkedIn variants
+alice content hooks --industry "Industrial Power Export" --title "..." --source-title "..." --source-url "https://..." --date "2026-12-24" --verified --json
+alice content draft --hook <hk_id> --variants 3 --json
+alice content comment --post-url "https://www.linkedin.com/feed/update/..." --post-summary "..." --industry "Industrial Power Export" --json
+alice content log --id <cd_id> --status published --views 2800 --likes 24 --buyer-question "Can you supply CSA-certified 60Hz units?" --author-role "EPC Procurement" --procurement-related --json
+alice content status --json
+
+# Take over locally when Bob has no verified in-network counterparty yet (strictly user's own identity)
+alice handoff from-bob --side sell --vertical power --region CA --summary "20MW 60Hz UL/CSA gas power capacity for 2027" --gap "No verified buyer in pool yet" --channel both --json
+alice handoff list --json
 ```
 
 ### 6. Local Verification Vault (1+1>2 Bridge to Bob — Zero Auto-Upload)

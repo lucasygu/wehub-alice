@@ -39,7 +39,7 @@ node .\bin\alice.js setup
 What `./scripts/install.sh` does automatically:
 1. Checks Node 22+, installs dependencies (`pnpm` or `npm`) — including the bundled **`@trycua/cua-driver`** Rust computer-use SDK (macOS/Linux/Windows) — and builds `dist/`.
 2. Links `~/.local/bin/alice` onto your `PATH` (and tells you the exact shell export line if `~/.local/bin` isn't in `PATH` yet).
-3. Installs `SKILL.md` + all 5 field playbooks (`compute-deals.md`, `computer-use.md`, `cold-email.md`, `linkedin.md`, `sourcing.md`) into Claude Code, Codex, Cursor, Gemini/Antigravity, Agents, and WorkBuddy (`~/.workbuddy/skills/alice/`).
+3. Installs `SKILL.md` + all 6 field playbooks (`content-hooks.md`, `compute-deals.md`, `computer-use.md`, `cold-email.md`, `linkedin.md`, `sourcing.md`) into Claude Code, Codex, Cursor, Gemini/Antigravity, Agents, and WorkBuddy (`~/.workbuddy/skills/alice/`).
 4. Installs the optional standalone **`cua-driver`** Rust CLI / MCP binary (and disables its telemetry automatically; skip with `--no-cua-cli`).
 5. Launches the interactive `alice setup` wizard.
 
@@ -151,6 +151,8 @@ Because `./scripts/install.sh` installed `SKILL.md` + `playbooks/`, your AI agen
 | Workflow | Commands |
 | --- | --- |
 | **Talk to Bob (Mode 1 DM)** | `alice bob status` · `alice bob draft --text "..."` · `alice approve <ap_id> --wait` · `alice bob reply-pitch --choice direct\|desk\|decline\|question` · `alice bob history --coalesce` |
+| **Bob No-Match Local Handoff** | `alice handoff from-bob --side ... --vertical ... --summary "..." [--region CA] [--gap "..."]` (stages draft-only outreach strictly under **your own company identity**; never auto-enrolls cold replies into Bob) · `alice handoff list` |
+| **B2B Content Hooks & Buyer Signals** | `alice content hooks --industry "..." --title "..." --source-url https://... --verified` · `alice content draft --hook <hk_id>` (2–3 verified variants for human review) · `alice content comment --post-url ... --post-summary "..."` · `alice content log --id <cd_id> --views ... --buyer-question "..." --procurement-related` · `alice content status` |
 | **Local Verification Vault (1+1>2)** | `alice vault add --type business_license\|po_authority\|pof_redacted ...` · `alice vault list` · `alice vault share-bob` (redacted status + dates only; zero U-shields/bank creds) |
 | **B300 / Hardware Deal Audit & Leads** | `alice deal audit --label ... --text "..." [--save-lead] [--stage-bob]` · `alice deal compare --file quotes.json` · `alice lead add\|list\|stale\|followup` |
 | **Bundled CUA Computer Use (39 Tools)** | `alice cua doctor` · `alice cua tools` · `alice cua apps` · `alice cua windows --app WeChat` · `alice cua snapshot --app WeChat` · `alice cua call <tool> '<json>'` (mutating actions stage into `alice approve`) · `alice cua mcp-config` |

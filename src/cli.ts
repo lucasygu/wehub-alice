@@ -33,6 +33,26 @@ import {
   type DealLeadSide,
   type DealLeadStatus,
 } from './core/deal-leads.js';
+import {
+  addContentHook,
+  draftLinkedInComment,
+  generateContentDrafts,
+  listContentDrafts,
+  listContentHooks,
+  logContentSignal,
+  summarizeContentSignals,
+  type ContentAngleType,
+  type ContentDraftKind,
+  type ContentDraftStatus,
+} from './core/content-hooks.js';
+import {
+  createBobNoMatchHandoff,
+  listBobHandoffs,
+  updateBobHandoffStatus,
+  type BobHandoffStatus,
+  type HandoffChannel,
+  type HandoffSide,
+} from './core/bob-handoff.js';
 import { checkEmailDomainDns } from './core/dns-check.js';
 import {
   addVaultEntry,
@@ -80,6 +100,39 @@ interface ParsedArgs {
   flags: Record<string, string | boolean | string[]>;
 }
 
+const BOOLEAN_FLAGS = new Set([
+  'json',
+  'help',
+  'force',
+  'stdin',
+  'verified',
+  'list',
+  'due',
+  'coalesce',
+  'wait',
+  'procurement-related',
+  'local-morning',
+  'non-interactive',
+  'save-lead',
+  'stage-bob',
+  'self-test',
+  'request',
+  'stage',
+  'include-base64',
+  'allow-attachments',
+  'followup',
+  'enable-calendar',
+  'no-gmail',
+  'no-open',
+  'skip-verify',
+  'enable-gateway',
+  'enable-mail',
+  'force-profile',
+  'tax-included',
+  'end-user-only',
+  'includes-warranty',
+]);
+
 function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = [];
   const flags: Record<string, string | boolean | string[]> = {};
@@ -92,7 +145,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     }
     const key = arg.slice(2);
     const next = argv[i + 1];
-    const hasValue = next !== undefined && !next.startsWith('--');
+    const hasValue = !BOOLEAN_FLAGS.has(key) && next !== undefined && !next.startsWith('--');
     const val: string | boolean = hasValue ? next : true;
     if (hasValue) i++;
 
@@ -202,6 +255,15 @@ Commands:
   linkedin comment --target <post-url> --text "..."     Queue a warm-up LinkedIn comment (3-5/day rule)
   linkedin withdraw-due                                 List pending invitations older than 21 days to withdraw
   linkedin mark --id <li_id> --status accepted|withdrawn|declined
+  content hooks --industry "..." --title "..." [--source-url https://...] [--source-title "..."] [--date YYYY-MM-DD] [--verified]
+  content hooks --list [--industry "..."] [--verified]  List tracked 1-2 week industry content hooks & source verification status
+  content draft (--hook <hk_id> | --industry "..." --topic "...") [--variants 2|3] [--source-url https://...]
+  content comment --post-url <url> --post-summary "..." [--industry "..."] [--angle "..."]
+  content log --id <cd_id> [--status published|archived] [--views N] [--likes N] [--buyer-question "..."] [--procurement-related]
+  content status                                        Separate real buyer procurement signals from vanity views/likes
+  handoff from-bob --side buy|sell|partner --vertical <v> --summary "..." [--region CA,AU] [--gap "..."] [--channel linkedin|email|both]
+  handoff list                                          List staged local Bob->Alice no-match outreach briefs
+  handoff mark <bh_id> --status staged|outreach_drafted|closed
   wechat search --query "..." [--limit 20]              Read-only search of opt-in local WeChat SQLite DBs
   wechat capture --query "..." --slug "..."             Capture WeChat context strictly into private/
   wechat draft --to "..." --text "..."                  Queue strictly human-gated WeChat draft
@@ -1094,6 +1156,235 @@ export async function runCli(argv: string[]): Promise<void> {
       });
       return;
     }
+  }
+
+  if (cmd === 'content') {
+    if (sub === 'hooks') {
+      if (flagBool(flags, 'list') || (!flagStr(flags, 'title') && !flagStr(flags, 'industry'))) {
+        const hooks = listContentHooks(rt.paths, {
+          industry: flagStr(flags, 'industry'),
+          verifiedOnly: flagBool(flags, 'verified'),
+        });
+        printOutput({ ok: true, count: hooks.length, hooks }, asJson, () => {
+          if (hooks.length === 0) {
+            console.log('No content hooks logged yet. Add one with `alice content hooks --industry "..." --title "..." --source-url https://...`.');
+            return;
+          }
+          for (const h of hooks) {
+            const badge = h.sourceVerified ? 'VERIFIED' : 'VERIFY-SOURCE';
+            console.log(`[${h.id}] [${badge}] (${h.industry}) ${h.title}${h.publishedDate ? ` (${h.publishedDate})` : ''}`);
+            if (h.sourceUrl || h.sourceFile) console.log(`  Source: ${h.sourceUrl ?? h.sourceFile}`);
+            for (const w of h.verificationWarnings) console.log(`  ! ${w}`);
+          }
+        });
+        return;
+      }
+
+      const industry = flagStr(flags, 'industry');
+      const title = flagStr(flags, 'title');
+      if (!industry || !title) {
+        throw new Error(
+          'Usage: alice content hooks --industry "..." --title "..." [--summary "..."] [--source-title "..."] [--source-url https://...] [--source-file public/...] [--date YYYY-MM-DD] [--angle regulatory|cross_border_contrast|supply_chain_bottleneck|buyer_trap|field_case] [--persona "..."] [--verified]',
+        );
+      }
+      const hook = addContentHook(rt.paths, rt.policy, {
+        industry,
+        title,
+        hookSummary: flagStr(flags, 'summary'),
+        companyAngle: flagStr(flags, 'company-angle'),
+        angleType: flagStr(flags, 'angle') as ContentAngleType | undefined,
+        sourceTitle: flagStr(flags, 'source-title'),
+        sourceUrl: flagStr(flags, 'source-url'),
+        sourceFile: flagStr(flags, 'source-file'),
+        publishedDate: flagStr(flags, 'date'),
+        verified: flags.verified !== undefined ? flagBool(flags, 'verified') : undefined,
+        targetBuyerPersona: flagStr(flags, 'persona'),
+      });
+      printOutput({ ok: true, hook }, asJson, () => {
+        console.log(`Saved content hook [${hook.id}] (${hook.industry}) — sourceVerified=${hook.sourceVerified}`);
+        for (const w of hook.verificationWarnings) {
+          console.log(`  ! ${w}`);
+        }
+        console.log(`Next: run \`alice content draft --hook ${hook.id}\` to generate 2-3 LinkedIn draft variants for human review.`);
+      });
+      return;
+    }
+
+    if (sub === 'draft') {
+      const variantsRaw = flagStr(flags, 'variants');
+      const variants = variantsRaw === '2' ? 2 : 3;
+      const res = generateContentDrafts(rt.paths, rt.policy, {
+        hookId: flagStr(flags, 'hook'),
+        industry: flagStr(flags, 'industry'),
+        topic: flagStr(flags, 'topic'),
+        companyAngle: flagStr(flags, 'company-angle'),
+        targetBuyerPersona: flagStr(flags, 'persona'),
+        sourceTitle: flagStr(flags, 'source-title'),
+        sourceUrl: flagStr(flags, 'source-url'),
+        sourceFile: flagStr(flags, 'source-file'),
+        variants,
+      });
+      printOutput({ ok: true, count: res.drafts.length, ...res }, asJson, () => {
+        console.log(`Generated ${res.drafts.length} human-review LinkedIn draft variant(s) (Disclosure Gate: PASSED; never auto-posted):`);
+        for (const w of res.unverifiedWarnings) {
+          console.log(`  [VERIFY BEFORE POSTING] ${w}`);
+        }
+        for (const d of res.drafts) {
+          console.log(`\n--- [${d.id}] ${d.angleLabel}: ${d.title} ---`);
+          console.log(d.body);
+        }
+        console.log('\nPick & edit your preferred variant manually, then log outcomes with `alice content log --id <cd_id> --status published --views N --buyer-question "..." --procurement-related`.');
+      });
+      return;
+    }
+
+    if (sub === 'comment') {
+      const postUrl = flagStr(flags, 'post-url') ?? flagStr(flags, 'target');
+      const postSummary = flagStr(flags, 'post-summary');
+      if (!postUrl || !postSummary) {
+        throw new Error(
+          'Usage: alice content comment --post-url <https://www.linkedin.com/...> --post-summary "..." [--industry "..."] [--angle "..."] [--author-role "..."] [--text "..."]',
+        );
+      }
+      const draft = draftLinkedInComment(rt.paths, rt.policy, {
+        postUrl,
+        postSummary,
+        industry: flagStr(flags, 'industry'),
+        angle: flagStr(flags, 'angle'),
+        authorRole: flagStr(flags, 'author-role'),
+        sourceUrl: flagStr(flags, 'source-url'),
+        customText: flagStr(flags, 'text'),
+      });
+      printOutput({ ok: true, draft }, asJson, () => {
+        console.log(`Drafted high-reach LinkedIn comment [${draft.id}] -> ${draft.targetPostUrl}`);
+        console.log(`\n${draft.body}\n`);
+        for (const w of draft.unverifiedWarnings) console.log(`  [WARN] ${w}`);
+        console.log('Human review required — paste manually on LinkedIn after editing (zero auto-posting).');
+      });
+      return;
+    }
+
+    if (sub === 'log') {
+      const id = flagStr(flags, 'id') ?? positional[2];
+      if (!id) {
+        throw new Error(
+          'Usage: alice content log --id <cd_id> [--status draft|approved_for_manual_post|published|archived] [--published-url https://...] [--views N] [--likes N] [--comments N] [--buyer-question "..."] [--author-role "..."] [--procurement-related]',
+        );
+      }
+      const numOpt = (k: string) => (flagStr(flags, k) !== undefined ? Number(flagStr(flags, k)) : undefined);
+      const updated = logContentSignal(rt.paths, {
+        id,
+        status: flagStr(flags, 'status') as ContentDraftStatus | undefined,
+        publishedUrl: flagStr(flags, 'published-url'),
+        views: numOpt('views'),
+        likes: numOpt('likes'),
+        commentsCount: numOpt('comments'),
+        buyerQuestion: flagStr(flags, 'buyer-question'),
+        authorRole: flagStr(flags, 'author-role'),
+        procurementRelated: flagBool(flags, 'procurement-related'),
+      });
+      printOutput({ ok: true, draft: updated }, asJson, () => {
+        console.log(
+          `Updated content draft [${updated.id}] (${updated.status}) — views=${updated.views ?? 0}, likes=${updated.likes ?? 0}, buyerSignals=${updated.buyerSignals.length} (${updated.buyerSignals.filter((s) => s.procurementRelated).length} procurement-related).`,
+        );
+      });
+      return;
+    }
+
+    if (sub === 'status' || sub === 'list' || !sub) {
+      const summary = summarizeContentSignals(rt.paths);
+      const drafts = listContentDrafts(rt.paths, {
+        kind: flagStr(flags, 'kind') as ContentDraftKind | undefined,
+        status: flagStr(flags, 'status') as ContentDraftStatus | undefined,
+      });
+      printOutput({ ok: true, summary, drafts }, asJson, () => {
+        console.log('=== Alice B2B Content & Buyer-Signal Status ===');
+        console.log(`Hooks: ${summary.totalHooks} (${summary.verifiedHooks} source-verified, ${summary.unverifiedHooks} need verification)`);
+        console.log(`Drafts: ${summary.postDraftsPendingReview} post draft(s) pending review · ${summary.publishedPosts} published · ${summary.commentDrafts} comment draft(s)`);
+        console.log(`Vanity Reach (Secondary): ${summary.vanityMetrics.totalViews} views · ${summary.vanityMetrics.totalLikes} likes · ${summary.vanityMetrics.totalComments} comments`);
+        console.log(`Real Buyer Signals (Primary): ${summary.buyerSignals.procurementQuestions} procurement-related question(s) out of ${summary.buyerSignals.totalQuestions} total`);
+        console.log(`Verdict: ${summary.signalVerdict}`);
+        if (summary.buyerSignals.recentProcurementSignals.length > 0) {
+          console.log('\nRecent Procurement Questions:');
+          for (const sig of summary.buyerSignals.recentProcurementSignals) {
+            console.log(`  - [${sig.draftId}] (${sig.authorRole ?? 'Buyer'}) "${sig.question}"`);
+          }
+        }
+      });
+      return;
+    }
+
+    throw new Error('Usage: alice content <hooks|draft|comment|log|status>');
+  }
+
+  if (cmd === 'handoff') {
+    if (sub === 'from-bob') {
+      const summary = flagStr(flags, 'summary');
+      if (!summary) {
+        throw new Error(
+          'Usage: alice handoff from-bob --side buy|sell|partner --vertical <v> --summary "..." [--region CA,AU] [--gap "..."] [--channel linkedin|email|both] [--persona "..."]',
+        );
+      }
+      const side = (flagStr(flags, 'side') ?? 'partner') as HandoffSide;
+      const vertical = flagStr(flags, 'vertical') ?? 'other';
+      const channel = (flagStr(flags, 'channel') ?? 'both') as HandoffChannel;
+      const handoff = createBobNoMatchHandoff(rt.paths, rt.policy, {
+        side,
+        vertical,
+        regions: flagList(flags, 'region'),
+        summary,
+        gapNote: flagStr(flags, 'gap'),
+        channel,
+        persona: flagStr(flags, 'persona'),
+      });
+      printOutput({ ok: true, handoff }, asJson, () => {
+        console.log(`Staged local Bob->Alice handoff [${handoff.id}] (${handoff.side} · ${handoff.vertical})`);
+        console.log(`Guardrails: identity=${handoff.identityRule} | bobEnrollment=${handoff.bobEnrollmentRule} | humanReviewRequired=true`);
+        if (handoff.gapNote) console.log(`Pool gap noted: ${handoff.gapNote}`);
+        console.log('\nSuggested Public Search Queries:');
+        for (const q of handoff.suggestedSearchQueries) console.log(`  - ${q}`);
+        if (handoff.linkedinDraftTemplate) {
+          console.log('\nLinkedIn Connect Note Draft (<=200 chars, your own identity):');
+          console.log(`  ${handoff.linkedinDraftTemplate.connectNoteMax200}`);
+        }
+        if (handoff.coldEmailDraftTemplate) {
+          console.log(`\nCold Email Draft Template (Subject: ${handoff.coldEmailDraftTemplate.subject}):`);
+          console.log(handoff.coldEmailDraftTemplate.body);
+        }
+        console.log('\nNext local commands (always stop at human review):');
+        for (const nextCmd of handoff.nextCommands) console.log(`  $ ${nextCmd}`);
+      });
+      return;
+    }
+
+    if (sub === 'list' || !sub) {
+      const handoffs = listBobHandoffs(rt.paths);
+      printOutput({ ok: true, count: handoffs.length, handoffs }, asJson, () => {
+        if (handoffs.length === 0) {
+          console.log('No Bob->Alice handoffs staged yet.');
+          return;
+        }
+        for (const h of handoffs) {
+          console.log(`[${h.id}] (${h.status}) ${h.side.toUpperCase()} ${h.vertical} [${h.regions.join(',') || 'global'}] — ${h.summary}`);
+        }
+      });
+      return;
+    }
+
+    if (sub === 'mark') {
+      const id = positional[2] ?? flagStr(flags, 'id');
+      const status = flagStr(flags, 'status') as BobHandoffStatus | undefined;
+      if (!id || !status || !['staged', 'outreach_drafted', 'closed'].includes(status)) {
+        throw new Error('Usage: alice handoff mark <bh_id> --status staged|outreach_drafted|closed');
+      }
+      const updated = updateBobHandoffStatus(rt.paths, id, status);
+      printOutput({ ok: true, handoff: updated }, asJson, () => {
+        console.log(`Marked handoff [${updated.id}] as ${updated.status}.`);
+      });
+      return;
+    }
+
+    throw new Error('Usage: alice handoff <from-bob|list|mark>');
   }
 
   if (cmd === 'wechat') {
