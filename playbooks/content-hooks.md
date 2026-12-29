@@ -13,6 +13,8 @@
    - Never guess or invent an executive order title, report filename, publication date, or statistic.
    - Always attach a verified public `--source-url https://...` or an existing file inside `workspace/public/` via `--source-file public/...`, plus the exact `--source-title` and `--date YYYY-MM-DD`.
    - If a hook cites a policy/report without a verified primary link or file, Alice marks `sourceVerified: false` and prints loud `[VERIFY BEFORE POSTING]` warnings on every generated draft.
+   - **Proposed Rule vs. Effective Rule:** Never write a proposed rule (e.g. DOE / Federal Register draft notice) as if it were an enacted ban. Check exact section citations against the official PDF/Federal Register publication.
+   - **Lead With the Concrete Delta & Label Worked Math:** Put the surprising operational number in line 1 (`--metric-delta "Your tenant expects 15 minutes of backup. In our 50 MW example, a grid response leaves just 12."`) and explicitly label hypothetical calculations as `"Illustrative example"` so readers never confuse worked math with a regulatory rule.
 3. **2–3 Draft Variants → Human Selection & Polish (Cadence: 2–3 Posts / Week):**
    - Alice generates **2–3 distinct draft angles** (*Operational & Buyer Impact*, *Cross-Border Reality Check*, *Buyer Verification Checklist*).
    - A human reviewer (founder, BD lead, or marketing editor) picks one, edits it in their own voice, verifies every cited link, and publishes manually on LinkedIn. **Alice NEVER auto-posts to a principal LinkedIn account.**

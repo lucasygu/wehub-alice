@@ -31,6 +31,7 @@ Never treat Alice's commands as isolated silos. When a user gives a high-level g
 | --- | --- |
 | **Bob has no verified match yet (`NO_MATCH_OFFER_ALICE`)** | `alice handoff from-bob --side ... --vertical ... --summary "..." --gap "..."` → runs 100% locally under **user's own identity** (never claiming Bob endorsement) → `alice source web` + `alice outreach draft` / `alice linkedin draft` → pause at `alice approve <ap_id>` (never auto-enroll cold replies into Bob) |
 | **Build overseas LinkedIn authority for any B2B export vertical** | `alice content hooks --industry "..." --title "..." --source-url https://... --verified` → `alice content draft --hook <hk_id>` (2–3 Disclosure-Gated drafts for human selection) + daily `alice content comment` → log real buyer procurement questions via `alice content log` & review `alice content status` |
+| **Verify US used GPU / hardware sellers without double-counting** | `alice seller add` (Layer 1: deduplicated company) → `alice seller add-listing` (Layer 2: auto-flags out-of-stock, GPU trays/sleds, OEM starting prices & same-merchant config variants) → `alice seller add-lot` (Layer 3: owned vs. source-to-order physical lot & verified release dates) → `alice seller report` → `alice seller draft-enquiry --mode disclosed_rep` |
 | **Audit a WeChat / Xiaohongshu hardware quote** | `alice cua snapshot --app WeChat` (captured safely into `private/`) → read specs/price → `alice deal audit ... --save-lead` (check all-in price, MOQ split, duplicate batch) → optionally `--stage-bob` → `alice approve <ap_id>` |
 | **Compare 2+ server/GPU quotes** | `alice deal compare --file quotes.json --contract-qty <n>` → flag headline-vs-all-in reversal & duplicate batches → send clarifying questions or stage anonymized Bob brief |
 | **Bob asks for company / buyer verification** | `alice vault list` → `alice vault share-bob` (redacted status + dates only; zero U-shields/bank creds) → `alice approve <ap_id> --wait` |
@@ -154,11 +155,18 @@ alice vault list --json
 alice vault share-bob --json                # Stages redacted status+dates summary -> requires `alice approve <ap_id>`!
 ```
 
-### 7. Standalone Free Deal Quote Auditor & Supply/Demand Lead Tracker (Works Without Bob!)
+### 7. Standalone Free Deal Quote Auditor, 3-Layer Seller/Listing/Lot Registry & Lead Tracker (Works Without Bob!)
 ```bash
-# Audit any WeChat/Lark GPU or hardware quote against the 6+5 checklist & 7 trading traps
+# Audit any domestic or cross-border US GPU quote (B300 / H200 / H100 / RTX PRO 6000 SE)
 alice deal audit --label "Shenzhen Supermicro A" --model B300 --form-factor server_8gpu --ram-tb 4 --qty 256 --split-allowed false --currency RMB --tax-included --contract-price 2100 --tech-fee 70 --broker-fee 180 --contract-qty 32 --json
 alice deal compare --file quotes.json --contract-qty 256 --require-ram-tb 4 --json
+
+# 3-Layer Seller / Listing / Physical-Lot Verification (excludes out-of-stock, GPU trays, OEM starting prices & duplicate merchant variants)
+alice seller add --name "Alta Technologies" --website "https://altatechnologies.com" --location "Minneapolis, MN" --role refurbisher --json
+alice seller add-listing --seller <slr_id> --model "Dell XE9680 8x H100" --url "https://..." --scope complete_server --condition used_refurbished --stock in_stock --price-usd 260000 --json
+alice seller add-lot --seller <slr_id> --model "Dell XE9680 8x H100" --qty 8 --warehouse "Minneapolis, MN" --custody owned --powered yes --json
+alice seller report --model H100 --json
+alice seller draft-enquiry --seller <slr_id> --model "8-GPU H100 / H200" --mode disclosed_rep --json
 
 # Track WeChat/Xiaohongshu/Lark deal leads with batch deduplication & 48h spot freshness alerts
 alice lead add --side sell --channel wechat --contact "Broker Lin" --model B300 --ram-tb 4 --qty 256 --moq 32 --location Shenzhen --price "2340w RMB all-in" --json

@@ -25,3 +25,19 @@ Distilled from 41 real-world WeChat/Xiaohongshu trading conversations, 103 quote
 ## 3. Privacy & Anti-Duplicate Rules
 - **Local Vault Redline**: Never store or send bank U-shields (U盾), online banking passwords, corporate seals, or raw unredacted bank statements. Share itemized verification outcomes & dates only (`alice vault share-bob`), always gated by `alice approve`.
 - **Inventory Dedupe & Freshness TTL**: Forwarded spot stock degrades fast (batches sell out same day). Deduplicate by batch fingerprint (`MODEL:FORM:RAM:QTY:LOC`) and re-confirm any spot quote older than 48–72 hours before pitching.
+
+## 4. US Used GPU Servers & Cross-Border Hardware Verification (H100 / H200 / RTX PRO 6000 SE)
+When researching overseas used/refurbished 8-GPU servers (e.g. Dell PowerEdge XE9680, Supermicro SYS-821GE, HGX/DGX H100/H200, RTX PRO 6000 Server Edition):
+1. **Separate 3 Objects (`alice seller add` → `add-listing` → `add-lot`):**
+   - **Company/Seller:** Deduplicate by domain/legal entity. Never equate stated team years or historical volume with current on-hand stock.
+   - **Product Listing:** Record exact model, deliverable scope (`complete_server` vs `gpu_tray_sled` vs `bare_card`), condition (`new` / `new_surplus` / `used_refurbished`), stock status, price basis (`firm` / `indicative` / `starting_price`), and missing specs (`unconfirmed`, never copied across pages).
+   - **Physical Lot:** Track warehouse city/state, physical custody (`owned` vs `consigned` vs `source_to_order`), powered-for-testing status, and lot-level inspection/release dates. Never mistake generic store `"ships in 1–2 business days"` policies for a physical GPU lot delivery date.
+2. **Never Average Apples-and-Oranges (`alice seller report`):**
+   - Exclude out-of-stock / zero-inventory pages, GPU trays/sleds lacking host CPUs/RAM/chassis, and OEM new starting prices from used complete-server averages.
+   - Deduplicate multiple config pages from the same merchant so one seller never gets double weight.
+3. **Disclosed Representative & Compliance Discipline (`alice seller draft-enquiry`):**
+   - Without a signed buyer mandate, explicitly state **no authority to bind a buyer, place an order, or receive funds** (`--mode disclosed_rep`).
+   - Separate commercial sourcing from export-control & end-use review: deploying US-origin advanced GPUs outside China (e.g., Southeast Asia) does NOT automatically clear US BIS end-use/parent rules. Confirm legal buyer entity, ultimate parent, site, and counsel clearance before any binding offer.
+4. **Pre-Funding Evidence & Independent Powered Inspection:**
+   - Verify chain of title / lien release / custodian release + live timestamped video with buyer-selected phrase & serials before funding escrow.
+   - Require powered diagnostics (**NVIDIA DCGM**, **NVLink/NVSwitch**, **8-GPU NCCL all-reduce**, BMC/ECC/Xid logs) and clear escrow holdback vs. DOA window (aligning FCA vs. EXW loading responsibility).

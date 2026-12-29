@@ -43,6 +43,7 @@ export * from './core/outreach-report.js';
 export * from './core/vault.js';
 export * from './core/deal-audit.js';
 export * from './core/deal-leads.js';
+export * from './core/seller-registry.js';
 export * from './core/content-hooks.js';
 export * from './core/bob-handoff.js';
 export * from './core/approval.js';

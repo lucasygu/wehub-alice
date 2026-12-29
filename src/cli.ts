@@ -34,6 +34,23 @@ import {
   type DealLeadStatus,
 } from './core/deal-leads.js';
 import {
+  addPhysicalLot,
+  addSeller,
+  addSellerListing,
+  buildSellerVerificationReport,
+  draftSellerEnquiry,
+  listPhysicalLots,
+  listSellerListings,
+  listSellers,
+  type DeliverableScope,
+  type ListingCondition,
+  type LotCustody,
+  type LotOutcomeStatus,
+  type PriceBasis,
+  type SellerRole,
+  type StockStatus,
+} from './core/seller-registry.js';
+import {
   addContentHook,
   draftLinkedInComment,
   generateContentDrafts,
@@ -131,6 +148,8 @@ const BOOLEAN_FLAGS = new Set([
   'tax-included',
   'end-user-only',
   'includes-warranty',
+  'scale-verified',
+  'redacted-schedule',
 ]);
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -229,6 +248,12 @@ Commands:
   lead list [--side buy|sell|broker]                    List local supply/demand deal leads & batch fingerprints
   lead stale [--hours 48]                               List spot leads needing fresh stock re-confirmation
   lead followup <lead_id> --note "..." [--status qualifying|verified|invited_bob|stale|closed] [--verify-item ...]
+  seller add --name "..." [--website https://...] [--email ...] [--location ...] [--role asset_holder|liquidator|refurbisher|authorized_reseller|oem|broker]
+  seller list                                           List deduplicated sellers/companies (Layer 1)
+  seller add-listing --seller <slr_id> --model "..." --url <https://...> [--scope complete_server|gpu_tray_sled|bare_card|component] [--condition used_refurbished|new|new_surplus] [--stock in_stock|out_of_stock|quote_only] [--price-usd N] [--price-basis firm|indicative|starting_price]
+  seller add-lot --seller <slr_id> --model "..." [--qty N] [--warehouse "Atlanta, GA"] [--custody owned|consigned|source_to_order|unknown] [--powered yes|no|unknown] [--inspection-date YYYY-MM-DD] [--release-date YYYY-MM-DD] [--outcome active|can_source_only|duplicate_forward|no_reply|rejected|contradiction]
+  seller report [--model H100]                          Deduplicated 3-layer verification report (excludes out-of-stock, trays & OEM starting prices)
+  seller draft-enquiry --seller <slr_id> --model "..." [--mode direct_buyer|disclosed_rep]
   outreach add-target --company ... --contact ... [--tier A|B|C|exclude] [--jurisdiction CA|AU|US] [--nda none|executed]
   outreach targets                                      List targets
   outreach verify --email <addr> [--provider auto|dns|zerobounce|neverbounce|hunter|clay]
@@ -1219,6 +1244,7 @@ export async function runCli(argv: string[]): Promise<void> {
         topic: flagStr(flags, 'topic'),
         companyAngle: flagStr(flags, 'company-angle'),
         targetBuyerPersona: flagStr(flags, 'persona'),
+        metricDelta: flagStr(flags, 'metric-delta'),
         sourceTitle: flagStr(flags, 'source-title'),
         sourceUrl: flagStr(flags, 'source-url'),
         sourceFile: flagStr(flags, 'source-file'),
@@ -1735,6 +1761,173 @@ export async function runCli(argv: string[]): Promise<void> {
     }
 
     throw new Error('Usage: alice deal <audit|compare>');
+  }
+
+  if (cmd === 'seller') {
+    if (sub === 'add') {
+      const name = flagStr(flags, 'name');
+      if (!name) {
+        throw new Error(
+          'Usage: alice seller add --name "..." [--website https://...] [--email ...] [--phone ...] [--location "..."] [--role asset_holder|liquidator|refurbisher|authorized_reseller|oem|broker] [--scale-claim "..."] [--scale-verified] [--source-url https://...]',
+        );
+      }
+      const res = addSeller(rt.paths, {
+        name,
+        legalEntity: flagStr(flags, 'legal-entity'),
+        website: flagStr(flags, 'website'),
+        email: flagStr(flags, 'email'),
+        phone: flagStr(flags, 'phone'),
+        location: flagStr(flags, 'location'),
+        role: flagStr(flags, 'role') as SellerRole | undefined,
+        scaleClaim: flagStr(flags, 'scale-claim'),
+        scaleVerified: flagBool(flags, 'scale-verified'),
+        acceptsDisclosedRep: flagStr(flags, 'accepts-rep') as 'yes' | 'no' | 'unknown' | undefined,
+        sourceUrl: flagStr(flags, 'source-url'),
+        notes: flagStr(flags, 'notes'),
+      });
+      printOutput({ ok: true, ...res }, asJson, () => {
+        console.log(
+          `${res.deduplicated ? 'Updated existing' : 'Added'} seller [${res.seller.id}] ${res.seller.name} (${res.seller.role}${res.seller.location ? ` · ${res.seller.location}` : ''})`,
+        );
+      });
+      return;
+    }
+
+    if (sub === 'list') {
+      const sellers = listSellers(rt.paths);
+      const listings = listSellerListings(rt.paths);
+      const lots = listPhysicalLots(rt.paths);
+      printOutput({ ok: true, count: sellers.length, sellers, listingsCount: listings.length, lotsCount: lots.length }, asJson, () => {
+        if (sellers.length === 0) {
+          console.log('No sellers tracked yet. Add one with `alice seller add --name "..." --website https://...`.');
+          return;
+        }
+        for (const s of sellers) {
+          const lc = listings.filter((l) => l.sellerId === s.id).length;
+          const lotc = lots.filter((lt) => lt.sellerId === s.id).length;
+          console.log(`[${s.id}] ${s.name} (${s.role}) | ${s.location ?? 'location TBD'} | ${s.email ?? s.website ?? 'no contact'} | ${lc} listing(s), ${lotc} lot(s)`);
+        }
+      });
+      return;
+    }
+
+    if (sub === 'add-listing') {
+      const sellerId = flagStr(flags, 'seller');
+      const model = flagStr(flags, 'model');
+      const listingUrl = flagStr(flags, 'url');
+      if (!sellerId || !model || !listingUrl) {
+        throw new Error(
+          'Usage: alice seller add-listing --seller <slr_id> --model "..." --url <https://...> [--scope complete_server|gpu_tray_sled|bare_card|component|turbine_package|other] [--condition used_refurbished|new_surplus|new] [--stock in_stock|out_of_stock|quote_only|unknown] [--price-usd N] [--price-basis firm|indicative|starting_price] [--specs "..."] [--warranty "..."]',
+        );
+      }
+      const rec = addSellerListing(rt.paths, {
+        sellerId,
+        model,
+        deliverableScope: flagStr(flags, 'scope') as DeliverableScope | undefined,
+        condition: flagStr(flags, 'condition') as ListingCondition | undefined,
+        stockStatus: flagStr(flags, 'stock') as StockStatus | undefined,
+        priceUsd: flagStr(flags, 'price-usd') !== undefined ? Number(flagStr(flags, 'price-usd')) : undefined,
+        priceBasis: flagStr(flags, 'price-basis') as PriceBasis | undefined,
+        specsSummary: flagStr(flags, 'specs'),
+        missingSpecs: flagList(flags, 'missing'),
+        warrantyNote: flagStr(flags, 'warranty'),
+        listingUrl,
+        capturedDate: flagStr(flags, 'date'),
+      });
+      printOutput({ ok: true, listing: rec }, asJson, () => {
+        console.log(
+          `Recorded listing [${rec.id}] ${rec.sellerName} — ${rec.model} (${rec.deliverableScope}, ${rec.stockStatus}, ${rec.priceUsd !== undefined ? `$${rec.priceUsd.toLocaleString()}` : 'quote-only'}) | comparable=${rec.comparableForUsedCompleteAvg}`,
+        );
+        for (const r of rec.exclusionReasons) console.log(`  ! EXCLUDED: ${r}`);
+        if (rec.sameMerchantVariantWarning) console.log(`  ! VARIANT: ${rec.sameMerchantVariantWarning}`);
+      });
+      return;
+    }
+
+    if (sub === 'add-lot') {
+      const sellerId = flagStr(flags, 'seller');
+      const model = flagStr(flags, 'model');
+      if (!sellerId || !model) {
+        throw new Error(
+          'Usage: alice seller add-lot --seller <slr_id> --model "..." [--listing <lst_id>] [--qty N] [--warehouse "Atlanta, GA"] [--custody owned|consigned|source_to_order|unknown] [--powered yes|no|unknown] [--inspection-date YYYY-MM-DD] [--release-date YYYY-MM-DD] [--outcome active|can_source_only|duplicate_forward|no_reply|rejected|contradiction]',
+        );
+      }
+      const rec = addPhysicalLot(rt.paths, {
+        sellerId,
+        listingId: flagStr(flags, 'listing'),
+        model,
+        qty: flagStr(flags, 'qty') !== undefined ? Number(flagStr(flags, 'qty')) : undefined,
+        warehouseLocation: flagStr(flags, 'warehouse'),
+        custody: flagStr(flags, 'custody') as LotCustody | undefined,
+        poweredForTest: flagStr(flags, 'powered') as 'yes' | 'no' | 'unknown' | undefined,
+        earliestInspectionDate: flagStr(flags, 'inspection-date'),
+        earliestReleaseDate: flagStr(flags, 'release-date'),
+        quoteExpiresAt: flagStr(flags, 'expires'),
+        redactedAssetSchedule: flagBool(flags, 'redacted-schedule'),
+        complianceReviewStatus: flagStr(flags, 'compliance') as 'pending' | 'cleared' | 'blocked' | undefined,
+        outcomeStatus: flagStr(flags, 'outcome') as LotOutcomeStatus | undefined,
+        notes: flagStr(flags, 'notes'),
+      });
+      printOutput({ ok: true, lot: rec }, asJson, () => {
+        console.log(
+          `Recorded physical lot [${rec.id}] ${rec.sellerName} — ${rec.model} qty=${rec.qty ?? '?'} custody=${rec.custody} inspection=${rec.earliestInspectionDate} release=${rec.earliestReleaseDate} (${rec.outcomeStatus})`,
+        );
+      });
+      return;
+    }
+
+    if (sub === 'report' || !sub) {
+      const report = buildSellerVerificationReport(rt.paths, {
+        model: flagStr(flags, 'model'),
+      });
+      printOutput({ ok: true, report }, asJson, () => {
+        console.log(`=== 3-Layer Seller / Listing / Physical-Lot Report${report.modelFilter ? ` (${report.modelFilter})` : ''} ===`);
+        console.log(
+          `Sellers: ${report.totals.distinctSellers} | Listings: ${report.totals.totalListings} (${report.totals.comparableListings} comparable across ${report.totals.distinctComparableSellers} distinct seller(s); ${report.totals.excludedListings} excluded) | Active Lots: ${report.totals.activePhysicalLots} (${report.totals.ownedPhysicalLots} owned)`,
+        );
+        console.log(
+          `Comparable Used Complete-System Average: ${report.comparableAverageUsd !== null ? `$${report.comparableAverageUsd.toLocaleString()} USD` : 'N/A'} — ${report.comparableAverageNote}`,
+        );
+        if (report.sameMerchantVariantWarnings.length > 0) {
+          console.log('\nSame-Merchant Variant Warnings:');
+          for (const w of report.sameMerchantVariantWarnings) console.log(`  ! ${w}`);
+        }
+        if (report.excludedListings.length > 0) {
+          console.log(`\nExcluded Listings (${report.excludedListings.length}):`);
+          for (const ex of report.excludedListings) {
+            console.log(`  - [${ex.listingId}] ${ex.sellerName} (${ex.model}): ${ex.reasons.join('; ')}`);
+          }
+        }
+      });
+      return;
+    }
+
+    if (sub === 'draft-enquiry') {
+      const sellerId = flagStr(flags, 'seller');
+      const model = flagStr(flags, 'model');
+      if (!sellerId || !model) {
+        throw new Error(
+          'Usage: alice seller draft-enquiry --seller <slr_id> --model "8-GPU H100 / H200" [--mode direct_buyer|disclosed_rep] [--quantities "1, 8, and 32 systems"] [--location "US warehouse"]',
+        );
+      }
+      const mode = flagStr(flags, 'mode') === 'disclosed_rep' ? 'disclosed_rep' : 'direct_buyer';
+      const draft = draftSellerEnquiry(rt.paths, rt.policy, {
+        sellerId,
+        model,
+        mode,
+        referenceQuantities: flagStr(flags, 'quantities'),
+        locationNote: flagStr(flags, 'location'),
+      });
+      printOutput({ ok: true, draft }, asJson, () => {
+        console.log(`Draft Enquiry (${draft.mode}) -> ${draft.sellerName}${draft.toEmail ? ` <${draft.toEmail}>` : ''}`);
+        console.log(`Subject: ${draft.subject}\n`);
+        console.log(draft.body);
+        console.log('\nDisclosure Gate: PASSED. Non-binding notice included. Human review required before sending.');
+      });
+      return;
+    }
+
+    throw new Error('Usage: alice seller <add|list|add-listing|add-lot|report|draft-enquiry>');
   }
 
   if (cmd === 'lead') {

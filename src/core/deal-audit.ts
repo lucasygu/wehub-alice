@@ -2,10 +2,12 @@ export interface DealQuoteInput {
   label: string;
   rawText?: string;
   gpuModel?: string;
-  formFactor?: 'card' | 'server_8gpu' | 'rack_nvl72' | 'bare_metal_cluster' | 'api_relay';
+  formFactor?: 'card' | 'gpu_tray_sled' | 'server_8gpu' | 'rack_nvl72' | 'bare_metal_cluster' | 'api_relay';
   serverAttribution?: 'oem' | 'certified_partner' | 'whitebox';
-  hardwareCondition?: 'new' | 'used' | 'refurbished';
+  hardwareCondition?: 'new' | 'new_surplus' | 'used' | 'refurbished';
   supplyRole?: 'direct_holder' | 'authorized_distro' | 'broker';
+  inventoryOwnership?: 'owned' | 'consigned' | 'source_to_order';
+  stockStatus?: 'in_stock' | 'out_of_stock' | 'quote_only';
   supplyStatus?: 'spot' | 'futures';
   expectedDeliveryDate?: string;
   pricingBasis?: 'per_card' | 'per_server' | 'per_rack';
@@ -50,6 +52,10 @@ export interface BuyerRequirement {
 
 export interface DealRiskFlag {
   code:
+    | 'out_of_stock_listing'
+    | 'component_not_complete_server'
+    | 'custody_or_inspection_unverified'
+    | 'export_compliance_review_required'
     | 'missing_currency_or_unit'
     | 'unverified_extra_fees'
     | 'ram_or_spec_ambiguity'
@@ -100,17 +106,34 @@ export function parseRawDealQuote(input: DealQuoteInput): DealQuoteInput {
   const lower = text.toLowerCase();
 
   if (!out.gpuModel) {
-    const m = text.match(/\b(gb300|b300|gb200|b200|h200|h100|950pr|950dt|910c)\b/i);
-    if (m) out.gpuModel = m[1].toUpperCase();
+    const m = text.match(/\b(gb300|b300|gb200|b200|h200|h100|rtx\s*pro\s*6000(?:\s*se)?|950pr|950dt|910c)\b/i);
+    if (m) out.gpuModel = m[1].replace(/\s+/g, ' ').toUpperCase();
   }
   if (!out.formFactor) {
-    if (/八卡|8卡|8-?gpu|整机|超微|戴尔|技嘉|supermicro|dell|gigabyte/i.test(lower)) {
+    if (/\b(?:gpu\s*)?(?:tray|sled|baseboard)\b|液冷托盘|托盘|barebones?/i.test(lower)) {
+      out.formFactor = 'gpu_tray_sled';
+    } else if (/八卡|8卡|8-?gpu|整机|超微|戴尔|技嘉|supermicro|dell|xe9680|dgx|hgx|gigabyte/i.test(lower)) {
       out.formFactor = 'server_8gpu';
     } else if (/nvl72|整柜|机柜/i.test(lower)) {
       out.formFactor = 'rack_nvl72';
     } else if (/裸卡|单卡/i.test(lower)) {
       out.formFactor = 'card';
     }
+  }
+  if (!out.hardwareCondition) {
+    if (/\bnew\s+surplus\b/i.test(lower)) out.hardwareCondition = 'new_surplus';
+    else if (/\brefurbished\b|翻新/i.test(lower)) out.hardwareCondition = 'refurbished';
+    else if (/\bused\b|pre-?owned|二手|退役/i.test(lower)) out.hardwareCondition = 'used';
+  }
+  if (!out.stockStatus) {
+    if (/\b(out of stock|sold out|qty[:\s]*0|zero inventory)\b|缺货|库存为零|已售罄/i.test(lower)) {
+      out.stockStatus = 'out_of_stock';
+    }
+  }
+  if (!out.inventoryOwnership) {
+    if (/\bowned\s+(?:inventory|stock|units)\b|自有库存/i.test(lower)) out.inventoryOwnership = 'owned';
+    else if (/\bconsign(?:ed|ment)\b|寄售/i.test(lower)) out.inventoryOwnership = 'consigned';
+    else if (/\bsource[- ]?to[- ]?order\b|接单找货/i.test(lower)) out.inventoryOwnership = 'source_to_order';
   }
   if (out.systemMemoryTb === undefined) {
     if (/4\s*t(?:b)?(?:内存)?|128\s*gb\s*[×x*]\s*32|b300\/4t/i.test(lower)) out.systemMemoryTb = 4;
@@ -216,6 +239,63 @@ export function auditDealQuote(
       ? Number((q.contractUnitPrice + extraFeeTotal).toFixed(4))
       : undefined;
 
+  let hardMismatch = false;
+
+  // Risk 0a: Out-of-stock listing (exclude from live supply & price averages)
+  if (q.stockStatus === 'out_of_stock') {
+    hardMismatch = true;
+    risks.push({
+      code: 'out_of_stock_listing',
+      severity: 'high',
+      message: '页面/报价明确显示缺货或库存为零：仅保留为历史商户线索，严禁计入可用库存或市场均价。',
+    });
+    questions.push('确认当前是否有下一批自有/受托在库实物，区分已持有设备与接单后代找货源。');
+  }
+
+  // Risk 0b: GPU tray/sled or OEM starting price != complete used 8-GPU server
+  if (
+    q.formFactor === 'gpu_tray_sled' ||
+    Boolean(q.rawText && /\bstarting\s+(?:at|price)\b|起价|不含主机/i.test(q.rawText))
+  ) {
+    risks.push({
+      code: 'component_not_complete_server',
+      severity: 'high',
+      message: '交付物口径不对等：报价为 GPU 托盘/组件或原厂基础起价（不含完整主机 CPU/内存/网卡/电源或未绑定实装 BOM），不可直接与二手八卡整机比价。',
+    });
+    questions.push('请确认是否为含主机 CPU、内存、硬盘、网卡与导轨的完整可开机八卡整机，并出具绑定选件的完整配置单。');
+  }
+
+  // Risk 0c: Used / refurbished US server custody & powered inspection check
+  const isUsedHardware =
+    q.hardwareCondition === 'used' || q.hardwareCondition === 'refurbished' || q.hardwareCondition === 'new_surplus';
+  if (isUsedHardware && !q.inventoryOwnership) {
+    risks.push({
+      code: 'custody_or_inspection_unverified',
+      severity: 'medium',
+      message: '二手/翻新整机未明确货权归属（自有库存 / 寄售授权 / 接单找货）及通电验机条件（DCGM、NVLink/NVSwitch、8 卡 NCCL 压测、清产/留置权解除）。',
+    });
+    questions.push('请区分本批设备属自有库存、寄售还是接单找货，并确认是否支持独立通电验机（DCGM + 8 卡 NCCL）及托管账户分期放款。');
+  }
+
+  // Risk 0d: Cross-border advanced GPU export/end-use compliance separation
+  if (
+    q.gpuModel &&
+    /\b(H100|H200|B200|B300|GB200|GB300|RTX PRO 6000)\b/i.test(q.gpuModel) &&
+    Boolean(
+      q.rawText &&
+        /\b(export|bis|eccn|southeast\s+asia|china|hong\s*kong|overseas\s*dc|remote\s*use)\b|出口|管制|东南亚|海外机房|跨境|香港|中国/i.test(
+          q.rawText,
+        ),
+    )
+  ) {
+    risks.push({
+      code: 'export_compliance_review_required',
+      severity: 'high',
+      message: '跨境合规前置核查：高端 GPU 整机即使部署在境外/东南亚机房，也不自动豁免美国出口与最终用途规则；须将商业寻源与买方主体、最终母公司、实际使用地及合规审查分开落实后再发出正式要约。',
+    });
+    questions.push('请确认卖方合规团队在报价前要求提交的买方主体、最终母公司及最终用途审核清单。');
+  }
+
   // Risk 1: Ambiguous shorthand currency/unit (e.g. "295U", "695", missing currency)
   const hasAmbiguousShorthand = Boolean(
     q.rawText &&
@@ -263,7 +343,6 @@ export function auditDealQuote(
   }
 
   // Risk 4: Split-batch / MOQ hard mismatch
-  let hardMismatch = false;
   const effectiveMoq = q.minOrderQty ?? (q.splitAllowed === false ? q.availableQty : undefined);
   if (buyerReq?.contractQty && effectiveMoq && buyerReq.contractQty < effectiveMoq) {
     hardMismatch = true;

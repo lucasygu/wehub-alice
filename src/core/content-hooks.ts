@@ -85,6 +85,7 @@ export interface GenerateContentDraftsInput {
   topic?: string;
   companyAngle?: string;
   targetBuyerPersona?: string;
+  metricDelta?: string;
   sourceTitle?: string;
   sourceUrl?: string;
   sourceFile?: string;
@@ -145,6 +146,9 @@ export interface ContentSignalSummary {
 
 const POLICY_OR_REPORT_PATTERN =
   /\b(?:executive order|EO\b|tariff|regulation|policy|directive|report|filing|bulletin|white house|FERC\s+order|DOE\s+order|SemiAnalysis|Bloomberg|Reuters)\b|行政令|政策|关税|报告|法规/i;
+
+const PROPOSED_RULE_PATTERN =
+  /\b(?:proposed\s+rule|draft\s+rule|nprm|notice\s+of\s+proposed|federal\s+register|rulemaking)\b|拟议规则|征求意见|草案/i;
 
 const PITCHY_COMMENT_PATTERN =
   /\b(?:DM me|book a call|check out our|visit our website|calendly\.com|cal\.com|we sell|contact us for pricing)\b|私信我|加微信|买我们的/i;
@@ -271,6 +275,12 @@ export function verifyContentSources(params: {
   if (factCheck.detectedClaims.length > 0 && !hasAnyVerifiedArtifact) {
     warnings.push(
       `Concrete numbers/dates detected (${factCheck.detectedClaims.slice(0, 4).join(', ')}) without a verified primary source URL or public/ file.`,
+    );
+  }
+
+  if (PROPOSED_RULE_PATTERN.test(params.text) && !/\b(?:not\s+yet\s+effective|proposal\s+only|illustrative\s+example|proposed\s+vs\.?\s+final)\b|尚未生效|区分提案与生效/i.test(params.text)) {
+    warnings.push(
+      'Proposed-rule distinction: clarify explicitly that a proposed rule is NOT yet a finalized ban/effective regulation, and verify section numbers against the Federal Register / official PDF before publishing.',
     );
   }
 
@@ -443,13 +453,17 @@ export function generateContentDrafts(
 
   const sourceLine = buildSourceLine(sourceTitle, sourceUrl, publishedDate);
   const variantCount = input.variants === 2 ? 2 : 3;
+  const metricLead = input.metricDelta?.trim();
+  const metricLeadBlock = metricLead
+    ? `${metricLead} (Illustrative example — separate worked math from regulatory mandates.)`
+    : `${topic}`;
 
   const variantSpecs: Array<{ angleLabel: string; title: string; body: string }> = [
     {
       angleLabel: 'Operational & Buyer Impact',
       title: `${topic} — What Changes for Buyers`,
       body: [
-        `${topic}`,
+        metricLeadBlock,
         '',
         `Across ${industry}, the headline gets attention, but the real friction for ${persona} usually shows up two layers deeper: lead-time risk, regional compliance, and hidden handoff costs.`,
         '',
