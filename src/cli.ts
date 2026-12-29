@@ -34,6 +34,13 @@ import {
   type DealLeadStatus,
 } from './core/deal-leads.js';
 import {
+  evaluateInferenceEconomics,
+  GPU_PLATFORMS,
+  INFERENCE_WORKLOADS,
+  type GpuPlatformId,
+  type InferenceWorkloadId,
+} from './core/inference-econ.js';
+import {
   addPhysicalLot,
   addSeller,
   addSellerListing,
@@ -150,6 +157,7 @@ const BOOLEAN_FLAGS = new Set([
   'includes-warranty',
   'scale-verified',
   'redacted-schedule',
+  'it-power',
 ]);
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -244,6 +252,9 @@ Commands:
   vault share-bob [--type ...] [--note "..."]           Stage a redacted verification summary for Bob (requires \`alice approve\`)
   deal audit --label ... [--text "..." | --model B300 --contract-price 2100 ...] [--save-lead] [--stage-bob]
   deal compare --file <quotes.json> [--contract-qty 32] Compare quotes by ALL-IN unit cost, catch price reversals & MOQ traps
+  econ workloads                                        List published 8-GPU inference benchmark workloads & sources
+  econ compare [--mw 100] [--it-power] [--pue 1.2] [--electricity 0.07] [--util 0.80] [--workload all|llama2_70b_online|glm46_fp8_batch]
+                                                        Compare RTX PRO 6000 SE vs Used/New H100 vs H200 on tokens/MW, tokens/$100M & $/1M tokens
   lead add --side buy|sell|broker --contact ... [--channel wechat|xhs|lark] [--model B300] [--qty 256] [--moq 32] [--location Shenzhen]
   lead list [--side buy|sell|broker]                    List local supply/demand deal leads & batch fingerprints
   lead stale [--hours 48]                               List spot leads needing fresh stock re-confirmation
@@ -1928,6 +1939,126 @@ export async function runCli(argv: string[]): Promise<void> {
     }
 
     throw new Error('Usage: alice seller <add|list|add-listing|add-lot|report|draft-enquiry>');
+  }
+
+  if (cmd === 'econ') {
+    if (sub === 'workloads') {
+      const workloads = Object.values(INFERENCE_WORKLOADS);
+      printOutput({ ok: true, count: workloads.length, workloads }, asJson, () => {
+        console.log(`Published 8-GPU Inference Benchmark Workloads (${workloads.length}):`);
+        for (const w of workloads) {
+          const tps = w.outputTokensPerSecPerServer;
+          console.log(
+            `  - ${w.id} (${w.category}): 6000 SE=${tps['6000_se'] ?? 'n/a'} | H100=${tps.h100 ?? 'n/a'} | H200=${tps.h200 ?? 'n/a'} out tok/s`,
+          );
+          console.log(`      ${w.label} — ${w.sourceNote}`);
+        }
+      });
+      return;
+    }
+
+    if (sub === 'compare' || !sub) {
+      const workloadArg = flagStr(flags, 'workload') ?? 'all';
+      const validWorkloads = new Set<string>(['all', ...Object.keys(INFERENCE_WORKLOADS)]);
+      if (!validWorkloads.has(workloadArg)) {
+        throw new Error(
+          `Unknown workload "${workloadArg}". Use: ${[...validWorkloads].join(', ')}`,
+        );
+      }
+
+      const numOpt = (key: string): number | undefined => {
+        const raw = flagStr(flags, key);
+        if (raw === undefined) return undefined;
+        const n = Number(raw);
+        if (!Number.isFinite(n)) throw new Error(`Invalid numeric value for --${key}: "${raw}"`);
+        return n;
+      };
+
+      const priceOverrides: Partial<Record<GpuPlatformId, number>> = {};
+      const p6000 = numOpt('price-6000');
+      const pH100Used = numOpt('price-h100-used');
+      const pH100New = numOpt('price-h100-new');
+      const pH200New = numOpt('price-h200-new');
+      const pH200Used = numOpt('price-h200-used');
+      if (p6000 !== undefined) priceOverrides.rtx_pro_6000_se = p6000;
+      if (pH100Used !== undefined) priceOverrides.h100_sxm_used = pH100Used;
+      if (pH100New !== undefined) priceOverrides.h100_sxm_new = pH100New;
+      if (pH200New !== undefined) priceOverrides.h200_sxm_new = pH200New;
+      if (pH200Used !== undefined) priceOverrides.h200_sxm_used = pH200Used;
+
+      const powerOverrides: Partial<Record<'6000_se' | 'h100' | 'h200', number>> = {};
+      const rtxKw = numOpt('rtx-kw');
+      const hgxKw = numOpt('hgx-kw');
+      if (rtxKw !== undefined) powerOverrides['6000_se'] = rtxKw;
+      if (hgxKw !== undefined) {
+        powerOverrides.h100 = hgxKw;
+        powerOverrides.h200 = hgxKw;
+      }
+
+      const report = evaluateInferenceEconomics({
+        powerMw: numOpt('mw'),
+        isItPower: flagBool(flags, 'it-power'),
+        pue: numOpt('pue'),
+        externalItOverheadPct: numOpt('it-overhead'),
+        extraInfraCapexPct: numOpt('extra-capex'),
+        electricityUsdPerKwh: numOpt('electricity'),
+        coloOpsUsdPerItKwMonth: numOpt('colo-ops'),
+        utilization: numOpt('util'),
+        idlePowerRatio: numOpt('idle-power'),
+        depreciationYears: numOpt('years'),
+        usedDepreciationYears: numOpt('used-years'),
+        budgetUsdMillions: numOpt('budget-m'),
+        workload: workloadArg as InferenceWorkloadId | 'all',
+        serverPowerKwOverrides: Object.keys(powerOverrides).length > 0 ? powerOverrides : undefined,
+        serverPriceOverridesUsd: Object.keys(priceOverrides).length > 0 ? priceOverrides : undefined,
+      });
+
+      printOutput({ ok: true, report, platformNotes: GPU_PLATFORMS }, asJson, () => {
+        const a = report.assumptions;
+        console.log(
+          `=== Power-to-Token Inference Economics (${a.powerMw} MW ${a.isItPower ? 'IT' : `gross / PUE ${a.pue}`} -> ${a.gpuServerPowerMw} MW GPU load) ===`,
+        );
+        console.log(
+          `Assumptions: util=${Math.round(a.utilization * 100)}% | elec=$${a.electricityUsdPerKwh}/kWh | colo/ops=$${a.coloOpsUsdPerItKwMonth}/IT-kW-mo | dep=${a.depreciationYears}yr (used=${a.usedDepreciationYears}yr) | +${Math.round(a.extraInfraCapexPct * 100)}% infra CapEx | budget=$${a.budgetUsdMillions}M`,
+        );
+
+        console.log('\nPlatform Capacity, CapEx & Owner Breakeven:');
+        for (const p of report.platforms) {
+          const srvCapexM = (p.totalServerCapexUsd / 1_000_000).toFixed(2);
+          console.log(
+            `  - ${p.label}: ${p.serverCount.toLocaleString()} servers (${p.gpuCount.toLocaleString()} GPUs, ${p.serverPowerKw} kW/srv) | $${p.serverPriceUsd.toLocaleString()}/srv ($${srvCapexM}M total) | breakeven $${p.breakevenMonthlyRentAtUtilUsd.toLocaleString()}/mo ($${p.breakevenGpuHourAtUtilUsd.toFixed(2)}/GPU-hr)`,
+          );
+        }
+        console.log(
+          `  * HGX Peak-Power Sensitivity (${report.hgxPeakPowerSensitivity.hgxMaxPowerKw} kW DGX max): ${report.hgxPeakPowerSensitivity.hgxServersAtMaxPower.toLocaleString()} HGX servers (-${report.hgxPeakPowerSensitivity.reductionVsBaselinePct}% vs baseline)`,
+        );
+
+        for (const w of report.workloads) {
+          console.log(`\nWorkload: ${w.label} [${w.workloadId}]`);
+          for (const row of w.platforms) {
+            if (row.outputTokensPerSecPerServer === null) {
+              console.log(`  - ${row.label}: no comparable published benchmark`);
+              continue;
+            }
+            console.log(
+              `  - ${row.label}: ${row.clusterPeakMillionTokensPerSec} M tok/s peak | ${row.effectiveMillionTokensPerSecPerMw} M tok/s/MW (eff) | ${row.effectiveMillionTokensPerSecPerBudgetBlock} M tok/s/$${a.budgetUsdMillions}M | owned $${row.ownedCostPerMillionTokensUsd}/1M | 1yr-lease $${row.oneYearLeaseCostPerMillionTokensUsd ?? 'n/a'}/1M`,
+            );
+          }
+          if (w.rtx6000ParityMonthlyLeaseVsH200Usd !== null) {
+            console.log(
+              `  -> RTX PRO 6000 SE parity monthly rent vs H200 ($27,700/mo): $${w.rtx6000ParityMonthlyLeaseVsH200Usd.toLocaleString()}/mo`,
+            );
+          }
+        }
+
+        console.log(`\nRecommendation:\n  ${report.recommendationSummary}`);
+        console.log('\nEvidence Boundaries:');
+        for (const b of report.evidenceBoundaries) console.log(`  - ${b}`);
+      });
+      return;
+    }
+
+    throw new Error('Usage: alice econ <compare|workloads> [options]');
   }
 
   if (cmd === 'lead') {

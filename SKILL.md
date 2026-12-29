@@ -18,7 +18,7 @@ Alice runs **100% on the user's own computer** with **zero hidden backend calls*
 ## Bundled Field Playbooks (Read Before Drafting, Sourcing, or Auditing Quotes!)
 Whenever drafting cold emails, warming up LinkedIn prospects, researching targets, or auditing B300/GPU/hardware quotes, follow the bundled playbooks installed alongside this skill:
 - **`playbooks/content-hooks.md`**: General-purpose B2B export "Industry News Hook + Verified LinkedIn Draft" workflow (1–2 week triggers, strict primary source/filename verification, 2–3 human-reviewed draft variants, daily 30-min high-reach comment routine, real buyer-signal vs. vanity-view tracking) plus Bob→Alice no-match local handoff guardrails (user's own identity only, draft-only, never auto-enroll cold replies into Bob).
-- **`playbooks/compute-deals.md`**: 6 base fields + 5 matching conditions, all-in unit cost comparison (contract + tech/brokerage fees + tax/currency), MOQ split-batch rules (total contract qty vs first-batch qty), 3-stage delivery separation, 7 inspect/POF/payment flows, batch deduplication, and zero-U-shield local vault privacy boundary.
+- **`playbooks/compute-deals.md`**: 6 base fields + 5 matching conditions, all-in unit cost comparison (contract + tech/brokerage fees + tax/currency), MOQ split-batch rules (total contract qty vs first-batch qty), 3-stage delivery separation, 7 inspect/POF/payment flows, batch deduplication, zero-U-shield local vault privacy boundary, 3-layer US used GPU seller/listing/lot verification, and power-to-token inference economics (`tokens/MW`, `tokens/$100M`, `$/1M output tokens`).
 - **`playbooks/computer-use.md`**: Bundled CUA Driver (`@trycua/cua-driver`) API-first rules, non-focus-stealing background workflow, `private/cua-captures/` screenshot isolation, human approval before Send/Submit, and zero-CAPTCHA guardrail.
 - **`playbooks/cold-email.md`**: Single-goal reply craft (50–125 words, plain text, 3–6 word memo subject, verifiable delta opener without over-inferring, yes/no ask + referral escape hatch, engineer-grade accuracy, non-binding wording, locale spelling, Tue–Thu 08:30 local morning timing, Day 3→7→14 same-thread value-add follow-ups, CASL/AU Spam Act/CAN-SPAM compliance, pre-NDA vs post-NDA & clean-thread partner-CC etiquette).
 - **`playbooks/linkedin.md`**: Comment-first warm-up (3–5/day on <48h–7d posts), Free (4 notes/mo, 200 chars) vs Premium (300 chars) limits, 21-day pending invite withdrawal, link-free DM #1, same-company multi-channel downgrade rule, zero automation on principal accounts.
@@ -34,6 +34,7 @@ Never treat Alice's commands as isolated silos. When a user gives a high-level g
 | **Verify US used GPU / hardware sellers without double-counting** | `alice seller add` (Layer 1: deduplicated company) → `alice seller add-listing` (Layer 2: auto-flags out-of-stock, GPU trays/sleds, OEM starting prices & same-merchant config variants) → `alice seller add-lot` (Layer 3: owned vs. source-to-order physical lot & verified release dates) → `alice seller report` → `alice seller draft-enquiry --mode disclosed_rep` |
 | **Audit a WeChat / Xiaohongshu hardware quote** | `alice cua snapshot --app WeChat` (captured safely into `private/`) → read specs/price → `alice deal audit ... --save-lead` (check all-in price, MOQ split, duplicate batch) → optionally `--stage-bob` → `alice approve <ap_id>` |
 | **Compare 2+ server/GPU quotes** | `alice deal compare --file quotes.json --contract-qty <n>` → flag headline-vs-all-in reversal & duplicate batches → send clarifying questions or stage anonymized Bob brief |
+| **Evaluate 100 MW GPU inference economics (`RTX PRO 6000 SE` vs `H100`/`H200`)** | `alice econ compare --mw 100 --util 0.80 --electricity 0.07` (pass `--used-years 2.5` or `--price-h200-used <USD>` for verified quotes) → compare `tokens/MW`, `tokens/$100M` CapEx, owned `$/1M output tokens` & parity rent before committing CapEx |
 | **Bob asks for company / buyer verification** | `alice vault list` → `alice vault share-bob` (redacted status + dates only; zero U-shields/bank creds) → `alice approve <ap_id> --wait` |
 | **Register on a vendor portal or tender (no API)** | `alice portal add` → `alice cua` background browser (`browser_prepare` / `get_window_state`) + `public/profile.md` + `vault` → pre-fill fields and **pause before Submit** for human review |
 | **Warm up a LinkedIn prospect / clean stale invites** | `alice linkedin status` & `withdraw-due` → `alice cua` inspect recent posts/sent invites → `alice linkedin comment\|draft` → `alice approve <ap_id>` |
@@ -173,6 +174,11 @@ alice lead add --side sell --channel wechat --contact "Broker Lin" --model B300 
 alice lead list --json
 alice lead stale --hours 48 --json
 alice lead followup <lead_id> --note "Confirmed 32-unit split OK; requested OEM warranty proof" --status qualifying --json
+
+# Power-to-Token Inference Economics Calculator (RTX PRO 6000 SE vs Used/New H100 vs H200)
+alice econ workloads --json
+alice econ compare --mw 100 --pue 1.20 --electricity 0.07 --util 0.80 --json
+alice econ compare --mw 50 --workload glm46_fp8_batch --used-years 2.5 --price-h200-used 220000 --json
 ```
 
 ### 8. Bundled CUA Driver Computer Use (`@trycua/cua-driver` Base Tool Dependency)

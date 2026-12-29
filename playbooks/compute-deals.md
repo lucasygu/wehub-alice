@@ -41,3 +41,14 @@ When researching overseas used/refurbished 8-GPU servers (e.g. Dell PowerEdge XE
 4. **Pre-Funding Evidence & Independent Powered Inspection:**
    - Verify chain of title / lien release / custodian release + live timestamped video with buyer-selected phrase & serials before funding escrow.
    - Require powered diagnostics (**NVIDIA DCGM**, **NVLink/NVSwitch**, **8-GPU NCCL all-reduce**, BMC/ECC/Xid logs) and clear escrow holdback vs. DOA window (aligning FCA vs. EXW loading responsibility).
+
+## 5. Power-to-Token Inference Economics (`alice econ compare`)
+Never compare GPU platforms by GPU sticker price or datasheet TFLOPS alone. On a fixed data center power envelope (e.g. `100 MW` gross, `PUE 1.20`, `10%` non-GPU IT overhead → `75 MW` net GPU load), evaluate every compute deal across **3 investment KPIs**:
+1. **Deliverable Qualified Tokens/sec per MW (`tokens/MW`):** Accounts for chassis power density (`7.0 kW` RTX PRO 6000 SE → `10,714` servers vs. `8.5 kW` HGX H100/H200 → `8,823` servers, or `7,352` servers if provisioned to `10.2 kW` DGX peak power).
+2. **Effective Token Capacity per `$100M` All-In CapEx (`tokens/$100M`):** Includes `+15%` external networking/optics/storage CapEx and billable utilization (default `80%`).
+3. **Lifecycle Cost per 1M Output Tokens (`$/1M`):** Owner breakeven rent (straight-line depreciation + `$100/IT-kW-mo` colo/ops + `$0.07/kWh` power at 25% idle draw, divided by utilization) compared against 1-year cloud lease and on-demand rates, plus the RTX PRO 6000 SE parity monthly lease threshold vs. H200.
+
+**Workload Decision Split (Verified Benchmarks):**
+- **Quantized 70B single-GPU online serving (MLPerf Server):** RTX PRO 6000 SE belongs on the shortlist — lowest owned `$/1M` output tokens (`~$0.096` vs. `$0.130` new H100 / `$0.124` new H200) and highest `tokens/$100M` CapEx, while cutting 100 MW server CapEx by `~$741M` vs. new H100 (`~$260M` vs. used H100). Verify FP4 task accuracy on real buyer data before procurement.
+- **Long-context large MoE (GLM-4.6 FP8 / Qwen3-Coder 480B, 8K/8K) & multi-node pretraining:** Prioritize **HGX H200 SXM** (`141 GB` HBM3e + `900 GB/s` NVLink/NVSwitch delivers `~2x–2.8x` cluster tokens/MW and lowest owned `$/1M` tokens).
+- **Used hardware guardrails:** Never fabricate an unverified used H200 price — pass `--price-h200-used <USD>` only when backed by a verified complete-server quote, and stress-test remaining economic life with `--used-years 2.5` or `3`. Before committing CapEx, measure real wall-plug rack power + qualified output tokens/s on identical customer prompts and latency SLAs.
